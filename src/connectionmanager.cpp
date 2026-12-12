@@ -633,7 +633,6 @@ public:
      */
     void retryOnError(const std::shared_ptr<DeviceInfo>& deviceInfo, std::unique_lock<std::mutex>& lk);
 
-    const std::shared_future<tls::DhParams> dhParams() const;
     tls::CertificateStore& certStore() const { return *config_->certStore; }
 
     mutable std::mutex messageMutex_ {};
@@ -877,7 +876,6 @@ ConnectionManager::Impl::connectDeviceOnNegoDone(const std::weak_ptr<DeviceInfo>
                                                      certStore(),
                                                      config_->ioContext,
                                                      identity(),
-                                                     dhParams(),
                                                      *cert);
 
     info->tls_->setOnReady([w = weak_from_this(),
@@ -1562,7 +1560,6 @@ ConnectionManager::Impl::onRequestOnNegoDone(const std::weak_ptr<DeviceInfo>& di
         certStore(),
         config_->ioContext,
         identity(),
-        dhParams(),
         [ph, deviceId, w = weak_from_this(), l = config_->logger](const dht::crypto::Certificate& cert) {
             auto shared = w.lock();
             if (!shared)
@@ -1820,13 +1817,6 @@ ConnectionManager::Impl::retryOnError(const std::shared_ptr<DeviceInfo>& deviceI
                         it->second.connType,
                         it->second.upnpMappingTimeout);
     }
-}
-
-const std::shared_future<tls::DhParams>
-ConnectionManager::Impl::dhParams() const
-{
-    return dht::ThreadPool::computation().get<tls::DhParams>(
-        std::bind(tls::DhParams::loadDhParams, config_->cachePath / "dhParams"));
 }
 
 bool

@@ -30,6 +30,7 @@
 #include <list>
 #include <mutex>
 #include <condition_variable>
+#include <future>
 #include <utility>
 #include <map>
 #include <atomic>
@@ -70,6 +71,8 @@ static constexpr const char* TLS_CERT_PRIORITY_STRING {
 static constexpr const char* TLS_FULL_PRIORITY_STRING {
     "SECURE192:-KX-ALL:+ANON-ECDH:+ANON-DH:+SECURE192:-RSA:-GROUP-FFDHE4096:-GROUP-FFDHE6144:-"
     "GROUP-FFDHE8192:+GROUP-X25519:%SERVER_PRECEDENCE:%SAFE_RENEGOTIATION"};
+// Preserve the DH fallback for peers that don't advertise RFC 7919 groups.
+static constexpr auto LEGACY_DH_SECURITY = GNUTLS_SEC_PARAM_HIGH;
 static constexpr uint32_t RX_MAX_SIZE {64 * 1024}; // 64k = max size of a UDP packet
 static constexpr std::size_t INPUT_MAX_SIZE {
     1000}; // Maximum number of packets to store before dropping (pkt size = DTLS_MTU)
@@ -458,17 +461,13 @@ void
 TlsSession::TlsSessionImpl::initAnonymous()
 {
     // credentials for handshaking and transmission
-    if (isServer_)
-        sacred_.reset(new TlsAnonymousServerCredendials());
-    else
-        cacred_.reset(new TlsAnonymousClientCredendials());
-
-    // Setup Diffie-Hellman parameters for anonymous authentication
     if (isServer_) {
-        if (const auto& dh_params = params_.dh_params.get().get())
-            gnutls_anon_set_server_dh_params(*sacred_, dh_params);
-        else if (params_.logger)
-            params_.logger->w("[TLS] DH params unavailable");
+        sacred_.reset(new TlsAnonymousServerCredendials());
+        auto ret = gnutls_anon_set_server_known_dh_params(*sacred_, LEGACY_DH_SECURITY);
+        if (ret < 0)
+            throw std::runtime_error("Unable to configure anonymous DH fallback: " + std::string(gnutls_strerror(ret)));
+    } else {
+        cacred_.reset(new TlsAnonymousClientCredendials());
     }
 }
 
@@ -529,12 +528,10 @@ TlsSession::TlsSessionImpl::initCredentials()
             params_.logger->d("[TLS] User identity loaded");
     }
 
-    // Setup Diffie-Hellman parameters (server only, may block on dh_params.get())
     if (isServer_) {
-        if (const auto& dh_params = params_.dh_params.get().get())
-            gnutls_certificate_set_dh_params(*xcred_, dh_params);
-        else if (params_.logger)
-            params_.logger->w("[TLS] DH params unavailable"); // YOMGUI: need to stop?
+        ret = gnutls_certificate_set_known_dh_params(*xcred_, LEGACY_DH_SECURITY);
+        if (ret < 0)
+            throw std::runtime_error("Unable to configure certificate DH fallback: " + std::string(gnutls_strerror(ret)));
     }
 }
 
