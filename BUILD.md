@@ -5,6 +5,11 @@ This document provides instructions on how to build DHTNet from source code. Ens
 ## Dependencies
 
 TLS relies on GnuTLS 3.6.0 or later for built-in finite-field Diffie-Hellman groups.
+For TLS 1.3, DHTNet enables hybrid ML-KEM key exchange groups when the linked
+GnuTLS build provides them. Use GnuTLS 3.8.14 or later built with leancrypto
+(`--with-leancrypto`) for reliable hybrid preference on both client and server.
+Connections can still negotiate classical groups with older peers or builds.
+DTLS and certificate authentication are unchanged.
 
 Follow these instructions to install DHTNet's dependencies depending on your system:
 
