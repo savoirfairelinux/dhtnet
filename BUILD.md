@@ -4,6 +4,8 @@ This document provides instructions on how to build DHTNet from source code. Ens
 
 ## Dependencies
 
+TLS relies on GnuTLS 3.6.0 or later for built-in finite-field Diffie-Hellman groups.
+
 Follow these instructions to install DHTNet's dependencies depending on your system:
 
 ### Ubuntu 20.04+:
