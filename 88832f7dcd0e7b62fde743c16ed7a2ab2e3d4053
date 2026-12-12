@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "46e918eb_b49ec5b3",
+        "filename": "CMakeLists.txt",
+        "patchSetId": 1
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-12T22:12:03Z",
+      "side": 1,
+      "message": "[error] 🔴 The patch introduces calls to `gnutls_anon_set_server_known_dh_params` / `gnutls_certificate_set_known_dh_params` (GnuTLS 3.6+), but the build configuration in this change does not enforce that minimum version. This can cause compile/link failures on environments that still satisfy the previous (lower) dependency floor. Please add an explicit GnuTLS version constraint in CMake dependency resolution (and any generated pkg-config/debian dependency metadata) so the requirement is enforced, not only documented.",
+      "revId": "88832f7dcd0e7b62fde743c16ed7a2ab2e3d4053",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    }
+  ]
+}
