@@ -79,14 +79,11 @@ private:
         const auto logger = dht::log::getStdLogger();
         testDir_ = std::filesystem::temp_directory_path()
                    / ("dhtnet-tls-shutdown-" + identity.second->getId().toString());
-        std::promise<tls::DhParams> dhParams;
-        dhParams.set_value({});
         tls::CertificateStore store(testDir_, logger);
         tls::TlsParams params {{},
                                {},
                                identity.second,
                                identity.first,
-                               dhParams.get_future().share(),
                                store,
                                40s,
                                {},
