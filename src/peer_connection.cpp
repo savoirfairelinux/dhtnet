@@ -23,7 +23,6 @@
 #include <algorithm>
 #include <chrono>
 #include <deque>
-#include <future>
 #include <mutex>
 #include <vector>
 #include <atomic>
@@ -200,8 +199,7 @@ public:
          tls::CertificateStore& certStore,
          const std::shared_ptr<asio::io_context>& ioContext,
          const dht::crypto::Certificate& peer_cert,
-         const Identity& local_identity,
-         const std::shared_future<tls::DhParams>& dh_params)
+         const Identity& local_identity)
         : peerCertificate {peer_cert}
         , ep_ {ep.get()}
     {
@@ -220,7 +218,6 @@ public:
                                     /*.peer_ca = */ nullptr,
                                     /*.cert = */ local_identity.second,
                                     /*.cert_key = */ local_identity.first,
-                                    /*.dh_params = */ dh_params,
                                     /*.certStore = */ certStore,
                                     /*.timeout = */ TLS_TIMEOUT,
                                     /*.cert_check = */ nullptr,
@@ -233,8 +230,7 @@ public:
          tls::CertificateStore& certStore,
          std::shared_ptr<asio::io_context> ioContext,
          std::function<bool(const dht::crypto::Certificate&)>&& cert_check,
-         const Identity& local_identity,
-         const std::shared_future<tls::DhParams>& dh_params)
+         const Identity& local_identity)
         : peerCertificateCheckFunc {std::move(cert_check)}
         , peerCertificate {null_cert}
         , ep_ {ep.get()}
@@ -255,7 +251,6 @@ public:
                /*.peer_ca = */ nullptr,
                /*.cert = */ local_identity.second,
                /*.cert_key = */ local_identity.first,
-               /*.dh_params = */ dh_params,
                /*.certStore = */ certStore,
                /*.timeout = */ std::chrono::duration_cast<decltype(tls::TlsParams::timeout)>(TLS_TIMEOUT),
                /*.cert_check = */ nullptr,
@@ -363,19 +358,16 @@ TlsSocketEndpoint::TlsSocketEndpoint(std::unique_ptr<IceSocketEndpoint>&& tr,
                                      tls::CertificateStore& certStore,
                                      const std::shared_ptr<asio::io_context>& ioContext,
                                      const Identity& local_identity,
-                                     const std::shared_future<tls::DhParams>& dh_params,
                                      const dht::crypto::Certificate& peer_cert)
-    : pimpl_ {std::make_unique<Impl>(std::move(tr), certStore, ioContext, peer_cert, local_identity, dh_params)}
+    : pimpl_ {std::make_unique<Impl>(std::move(tr), certStore, ioContext, peer_cert, local_identity)}
 {}
 
 TlsSocketEndpoint::TlsSocketEndpoint(std::unique_ptr<IceSocketEndpoint>&& tr,
                                      tls::CertificateStore& certStore,
                                      const std::shared_ptr<asio::io_context>& ioContext,
                                      const Identity& local_identity,
-                                     const std::shared_future<tls::DhParams>& dh_params,
                                      std::function<bool(const dht::crypto::Certificate&)>&& cert_check)
-    : pimpl_ {
-        std::make_unique<Impl>(std::move(tr), certStore, ioContext, std::move(cert_check), local_identity, dh_params)}
+    : pimpl_ {std::make_unique<Impl>(std::move(tr), certStore, ioContext, std::move(cert_check), local_identity)}
 {}
 
 TlsSocketEndpoint::~TlsSocketEndpoint() {}

@@ -19,7 +19,6 @@
 //#include "noncopyable.h"
 #include "generic_io.h"
 #include "certstore.h"
-#include "diffie-hellman.h"
 
 #include <gnutls/gnutls.h>
 #include <asio/io_context.hpp>
@@ -27,7 +26,6 @@
 #include <string>
 #include <functional>
 #include <memory>
-#include <future>
 #include <chrono>
 #include <optional>
 #include <vector>
@@ -75,9 +73,6 @@ struct TlsParams
     // User identity for credential
     std::shared_ptr<dht::crypto::Certificate> cert;
     std::shared_ptr<dht::crypto::PrivateKey> cert_key;
-
-    // Diffie-Hellman computed by gnutls_dh_params_init/gnutls_dh_params_generateX
-    std::shared_future<DhParams> dh_params;
 
     tls::CertificateStore& certStore;
 

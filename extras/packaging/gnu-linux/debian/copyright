@@ -6015,7 +6015,6 @@ License:   GPL-3.0+
 
 Files:     include/certstore.h
            include/connectionmanager.h
-           include/diffie-hellman.h
            include/fileutils.h
            include/generic_io.h
            include/ice_options.h
@@ -6040,7 +6039,6 @@ Files:     include/certstore.h
            src/peer_connection.cpp
            src/peer_connection.h
            src/security/certstore.cpp
-           src/security/diffie-hellman.cpp
            src/security/security_const.h
            src/security/threadloop.cpp
            src/security/threadloop.h

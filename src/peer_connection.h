@@ -23,7 +23,6 @@
 #include "tls_session.h"
 
 #include <functional>
-#include <future>
 #include <limits>
 #include <map>
 #include <memory>
@@ -39,9 +38,6 @@ struct Certificate;
 } // namespace dht
 
 namespace dhtnet {
-namespace tls {
-class DhParams;
-}
 
 using OnStateChangeCb = std::function<void(tls::TlsSessionState state)>;
 using OnReadyCb = std::function<void(bool ok)>;
@@ -94,13 +90,11 @@ public:
                       tls::CertificateStore& certStore,
                       const std::shared_ptr<asio::io_context>& ioContext,
                       const Identity& local_identity,
-                      const std::shared_future<tls::DhParams>& dh_params,
                       const dht::crypto::Certificate& peer_cert);
     TlsSocketEndpoint(std::unique_ptr<IceSocketEndpoint>&& tr,
                       tls::CertificateStore& certStore,
                       const std::shared_ptr<asio::io_context>& ioContext,
                       const Identity& local_identity,
-                      const std::shared_future<tls::DhParams>& dh_params,
                       std::function<bool(const dht::crypto::Certificate&)>&& cert_check);
     ~TlsSocketEndpoint();
 
