@@ -286,6 +286,7 @@ public:
     TlsSessionState setupServer();
     void initAnonymous();
     void initCredentials();
+    bool setSessionPriority(bool anonymous);
     bool commonSessionInit();
 
     std::shared_ptr<dht::crypto::Certificate> peerCertificate(gnutls_session_t session) const;
@@ -536,21 +537,37 @@ TlsSession::TlsSessionImpl::initCredentials()
 }
 
 bool
+TlsSession::TlsSessionImpl::setSessionPriority(bool anonymous)
+{
+    const auto reliable = transport_->isReliable();
+    std::string priority = reliable ? (anonymous ? TLS_FULL_PRIORITY_STRING : TLS_CERT_PRIORITY_STRING)
+                                    : (anonymous ? DTLS_FULL_PRIORITY_STRING : DTLS_CERT_PRIORITY_STRING);
+    if (reliable) {
+        // GnuTLS prioritizes enabled hybrid groups for TLS 1.3. Keep the existing classical groups for fallback.
+        for (const auto* group : {"X25519-MLKEM768", "SECP256R1-MLKEM768", "SECP384R1-MLKEM1024"}) {
+            if (gnutls_group_get_id(group) != GNUTLS_GROUP_INVALID)
+                priority.append(":+GROUP-").append(group);
+        }
+    }
+
+    const char* errPos = nullptr;
+    const auto ret = gnutls_priority_set_direct(session_, priority.c_str(), &errPos);
+    if (ret != GNUTLS_E_SUCCESS) {
+        if (params_.logger)
+            params_.logger->error("[TLS] Priority set failed near '{}': {}", errPos ? errPos : "", gnutls_strerror(ret));
+        return false;
+    }
+    return true;
+}
+
+bool
 TlsSession::TlsSessionImpl::commonSessionInit()
 {
+    if (!setSessionPriority(anonymous_))
+        return false;
+
     int ret;
-
     if (anonymous_) {
-        // Force anonymous connection, see handleStateHandshake how we handle failures
-        ret = gnutls_priority_set_direct(session_,
-                                         transport_->isReliable() ? TLS_FULL_PRIORITY_STRING : DTLS_FULL_PRIORITY_STRING,
-                                         nullptr);
-        if (ret != GNUTLS_E_SUCCESS) {
-            if (params_.logger)
-                params_.logger->e("[TLS] TLS priority set failed: %s", gnutls_strerror(ret));
-            return false;
-        }
-
         // Add anonymous credentials
         if (isServer_)
             ret = gnutls_credentials_set(session_, GNUTLS_CRD_ANON, *sacred_);
@@ -560,16 +577,6 @@ TlsSession::TlsSessionImpl::commonSessionInit()
         if (ret != GNUTLS_E_SUCCESS) {
             if (params_.logger)
                 params_.logger->e("[TLS] Anonymous credential set failed: %s", gnutls_strerror(ret));
-            return false;
-        }
-    } else {
-        // Use a classic non-encrypted CERTIFICATE exchange method (less anonymous)
-        ret = gnutls_priority_set_direct(session_,
-                                         transport_->isReliable() ? TLS_CERT_PRIORITY_STRING : DTLS_CERT_PRIORITY_STRING,
-                                         nullptr);
-        if (ret != GNUTLS_E_SUCCESS) {
-            if (params_.logger)
-                params_.logger->e("[TLS] TLS priority set failed: %s", gnutls_strerror(ret));
             return false;
         }
     }
@@ -1233,15 +1240,8 @@ TlsSession::TlsSessionImpl::handleStateHandshake(TlsSessionState state)
             params_.logger->debug("[TLS] Renegotiate with certificate authentication");
 
         // Re-setup TLS algorithms priority list with only certificate based cipher suites
-        ret = gnutls_priority_set_direct(session_,
-                                         transport_ and transport_->isReliable() ? TLS_CERT_PRIORITY_STRING
-                                                                                 : DTLS_CERT_PRIORITY_STRING,
-                                         nullptr);
-        if (ret != GNUTLS_E_SUCCESS) {
-            if (params_.logger)
-                params_.logger->error("[TLS] Session TLS cert-only priority set failed: {:s}", gnutls_strerror(ret));
+        if (!setSessionPriority(false))
             return TlsSessionState::SHUTDOWN;
-        }
 
         // remove anon credentials and re-enable certificate ones
         gnutls_credentials_clear(session_);
