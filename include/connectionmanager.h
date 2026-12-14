@@ -28,10 +28,13 @@
 #include <opendht/sockaddr.h>
 #include <opendht/logger.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
-#include <vector>
+#include <set>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace dhtnet {
 
@@ -347,6 +350,14 @@ struct ConnectionManager::Config
     std::unique_ptr<std::mt19937_64> rng;
 
     LegacyMode legacyMode {LegacyMode::Disabled};
+
+    /// Connection types whose DHT requests and replies can tolerate delayed push delivery.
+    std::set<std::string, std::less<>> maintenanceConnectionTypes {};
+
+    bool isMaintenanceConnection(std::string_view type) const
+    {
+        return !type.empty() && maintenanceConnectionTypes.count(type) != 0;
+    }
 };
 
 } // namespace dhtnet

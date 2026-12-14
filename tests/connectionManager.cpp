@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <filesystem>
+#include <future>
 #include <iostream>
 
 using namespace std::literals::chrono_literals;
@@ -104,6 +105,18 @@ private:
     std::filesystem::path testDir_;
 
     void testConnectDevice();
+    std::future<std::shared_ptr<ChannelSocket>> requestChannel(const std::string& name,
+                                                               const ConnectDeviceOptions& options);
+    std::vector<dht::Value> peerValues(const ConnectionHandler& peer);
+    void checkConnectionPushPriority(const std::string& type, unsigned expected);
+    void testMaintenancePushPriority();
+    void testDefaultPushPriority();
+    void testUntypedPushPriority();
+    void checkUrgentConnectionDuringMaintenance(bool unique);
+    void testUrgentConnectionDuringMaintenance();
+    void testUrgentUniqueChannelDuringMaintenance();
+    void testUrgentUniqueChannelAlreadySent();
+    void testUrgentRetryAfterSocketFailure();
     void testConnectDeviceFromId();
     void testConnectDeviceLegacy();
     void testAcceptConnection();
@@ -173,6 +186,13 @@ private:
     CPPUNIT_TEST_SUITE(ConnectionManagerTest);
     CPPUNIT_TEST(testDeclineICERequest);
     CPPUNIT_TEST(testConnectDevice);
+    CPPUNIT_TEST(testMaintenancePushPriority);
+    CPPUNIT_TEST(testDefaultPushPriority);
+    CPPUNIT_TEST(testUntypedPushPriority);
+    CPPUNIT_TEST(testUrgentConnectionDuringMaintenance);
+    CPPUNIT_TEST(testUrgentUniqueChannelDuringMaintenance);
+    CPPUNIT_TEST(testUrgentUniqueChannelAlreadySent);
+    CPPUNIT_TEST(testUrgentRetryAfterSocketFailure);
     CPPUNIT_TEST(testConnectDeviceFromId);
     CPPUNIT_TEST(testConnectDeviceLegacy);
     CPPUNIT_TEST(testIsConnecting);
@@ -357,6 +377,201 @@ ConnectionManagerTest::testConnectDevice()
     std::unique_lock lock {mtx};
     CPPUNIT_ASSERT(bobConVar.wait_for(lock, 30s, [&] { return isBobRecvChanlReq; }));
     CPPUNIT_ASSERT(alicConVar.wait_for(lock, 30s, [&] { return isAlicConnected; }));
+}
+
+std::future<std::shared_ptr<ChannelSocket>>
+ConnectionManagerTest::requestChannel(const std::string& name, const ConnectDeviceOptions& options)
+{
+    auto connected = std::make_shared<std::promise<std::shared_ptr<ChannelSocket>>>();
+    alice->connectionManager->connectDevice(
+        bob->id.second,
+        name,
+        [connected](auto socket, const auto&) { connected->set_value(std::move(socket)); },
+        options);
+    return connected->get_future();
+}
+
+std::vector<dht::Value>
+ConnectionManagerTest::peerValues(const ConnectionHandler& peer)
+{
+    // Push metadata is on the encrypted envelope, not on the decrypted value.
+    const auto peerKey = dht::InfoHash::get("peer:" + peer.id.first->getPublicKey().getId().toString());
+    std::vector<dht::Value> values;
+    for (const auto& [key, data] : bootstrap_node->exportValues()) {
+        if (key != peerKey)
+            continue;
+        auto packed = msgpack::unpack(reinterpret_cast<const char*>(data.data()), data.size());
+        for (const auto& record : packed.get().as<std::vector<std::vector<msgpack::object>>>())
+            values.emplace_back(record.at(1));
+    }
+    return values;
+}
+
+void
+ConnectionManagerTest::checkConnectionPushPriority(const std::string& type, unsigned expected)
+{
+    bob->connectionManager->onChannelRequest([](const auto&, const auto&) { return true; });
+    auto result = requestChannel("background", {.connType = type});
+    CPPUNIT_ASSERT(result.wait_for(20s) == std::future_status::ready);
+    CPPUNIT_ASSERT(result.get());
+    const auto requests = peerValues(*bob);
+    const auto replies = peerValues(*alice);
+    CPPUNIT_ASSERT_EQUAL(size_t(1), requests.size());
+    CPPUNIT_ASSERT_EQUAL(size_t(1), replies.size());
+    CPPUNIT_ASSERT_EQUAL(expected, requests.front().priority);
+    CPPUNIT_ASSERT_EQUAL(expected, replies.front().priority);
+    CPPUNIT_ASSERT_EQUAL(type, requests.front().pushType);
+    CPPUNIT_ASSERT(replies.front().pushType.empty());
+}
+
+void
+ConnectionManagerTest::testMaintenancePushPriority()
+{
+    alice->connectionManager->getConfig()->maintenanceConnectionTypes.insert("maintenance");
+    bob->connectionManager->getConfig()->maintenanceConnectionTypes.insert("maintenance");
+    checkConnectionPushPriority("maintenance", 1);
+}
+
+void
+ConnectionManagerTest::testDefaultPushPriority()
+{
+    checkConnectionPushPriority("maintenance", 0);
+}
+
+void
+ConnectionManagerTest::testUntypedPushPriority()
+{
+    alice->connectionManager->getConfig()->maintenanceConnectionTypes.insert("");
+    bob->connectionManager->getConfig()->maintenanceConnectionTypes.insert("");
+    checkConnectionPushPriority("", 0);
+}
+
+void
+ConnectionManagerTest::checkUrgentConnectionDuringMaintenance(bool unique)
+{
+    alice->connectionManager->getConfig()->maintenanceConnectionTypes.insert("maintenance");
+    // Do not answer the first request, as if its normal push were deferred.
+    auto first = std::make_shared<std::promise<void>>();
+    auto pending = first->get_future();
+    bob->connectionManager->onICERequest([first](const DeviceId&) mutable {
+        if (auto initial = std::move(first)) {
+            initial->set_value();
+            return false;
+        }
+        return true;
+    });
+    std::promise<void> release;
+    bob->connectionManager->onChannelRequest(
+        [gate = release.get_future().share(), unique](const auto&, const auto& name) {
+            if (!unique && name == "background")
+                return gate.wait_for(45s) == std::future_status::ready;
+            return true;
+        });
+    auto background = requestChannel("background", {.uniqueName = unique, .connType = "maintenance"});
+    CPPUNIT_ASSERT(pending.wait_for(10s) == std::future_status::ready);
+
+    auto result = requestChannel(unique ? "background" : "interactive", {.uniqueName = unique, .connType = "urgent"});
+    CPPUNIT_ASSERT(result.wait_for(20s) == std::future_status::ready);
+    auto socket = result.get();
+    CPPUNIT_ASSERT(socket);
+    if (!unique) {
+        // Let the unanswered negotiation expire while the winning socket is
+        // still waiting for the peer to accept the background channel.
+        const auto pendingIce = [&] {
+            const auto list = alice->connectionManager->getConnectionList(bob->id.second->getLongId());
+            return std::any_of(list.begin(), list.end(), [](const auto& item) {
+                return item.at("status") == std::to_string(static_cast<int>(ConnectionStatus::ICE));
+            });
+        };
+        const auto deadline = std::chrono::steady_clock::now() + 35s;
+        while (pendingIce() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(50ms);
+        CPPUNIT_ASSERT(!pendingIce());
+    }
+    release.set_value();
+    CPPUNIT_ASSERT(background.wait_for(10s) == std::future_status::ready);
+    auto other = background.get();
+    CPPUNIT_ASSERT(other);
+    CPPUNIT_ASSERT((socket == other) == unique);
+}
+
+void
+ConnectionManagerTest::testUrgentConnectionDuringMaintenance()
+{
+    checkUrgentConnectionDuringMaintenance(false);
+}
+
+void
+ConnectionManagerTest::testUrgentUniqueChannelDuringMaintenance()
+{
+    checkUrgentConnectionDuringMaintenance(true);
+}
+
+void
+ConnectionManagerTest::testUrgentUniqueChannelAlreadySent()
+{
+    alice->connectionManager->getConfig()->maintenanceConnectionTypes.insert("maintenance");
+    auto sockets = connectMultiplexedSockets("initial");
+    auto received = std::make_shared<std::promise<void>>();
+    auto requests = std::make_shared<std::atomic_uint>(0);
+    std::promise<void> accept;
+    bob->connectionManager->onChannelRequest(
+        [received, requests, gate = accept.get_future().share()](const auto&, const auto& name) {
+            if (name == "shared" && ++*requests == 1) {
+                received->set_value();
+                return gate.wait_for(20s) == std::future_status::ready;
+            }
+            return true;
+        });
+
+    auto first = requestChannel("shared", {.uniqueName = true, .connType = "maintenance"});
+    CPPUNIT_ASSERT(received->get_future().wait_for(10s) == std::future_status::ready);
+    // The first socket already sent the request. Ignoring connected sockets
+    // for a new negotiation must not move this channel to a second socket.
+    auto urgent = requestChannel("shared", {.uniqueName = true, .connType = "urgent", .ignoreConnectedSockets = true});
+    auto beforeReply = urgent.wait_for(1s);
+    accept.set_value();
+
+    CPPUNIT_ASSERT(beforeReply == std::future_status::timeout);
+    CPPUNIT_ASSERT(first.wait_for(10s) == std::future_status::ready);
+    CPPUNIT_ASSERT(urgent.wait_for(10s) == std::future_status::ready);
+    auto channel = first.get();
+    CPPUNIT_ASSERT(channel && channel->underlyingSocket() == sockets->localSocket);
+    CPPUNIT_ASSERT(channel == urgent.get());
+    CPPUNIT_ASSERT_EQUAL(1u, requests->load());
+}
+
+void
+ConnectionManagerTest::testUrgentRetryAfterSocketFailure()
+{
+    alice->connectionManager->getConfig()->maintenanceConnectionTypes.insert("maintenance");
+    auto sockets = connectMultiplexedSockets("initial");
+    // Hold both requests on the same socket without delivering them.
+    auto writes = std::make_shared<std::atomic_uint>(0);
+    sockets->localSocket->setEndpointWriteCallback([writes](const uint8_t*, size_t len, std::error_code&) {
+        ++*writes;
+        return len;
+    });
+    auto waitForWrite = [&](unsigned count) {
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (*writes < count && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(10ms);
+        CPPUNIT_ASSERT(*writes >= count);
+    };
+    auto background = requestChannel("background", {.connType = "maintenance"});
+    waitForWrite(1);
+    auto urgent = requestChannel("interactive", {.connType = "urgent"});
+    waitForWrite(2);
+    sockets->localSocket->shutdown();
+
+    CPPUNIT_ASSERT(urgent.wait_for(20s) == std::future_status::ready);
+    CPPUNIT_ASSERT(urgent.get());
+    CPPUNIT_ASSERT(background.wait_for(10s) == std::future_status::ready);
+    CPPUNIT_ASSERT(background.get());
+    const auto requests = peerValues(*bob);
+    CPPUNIT_ASSERT(std::any_of(requests.begin(), requests.end(), [](const auto& request) {
+        return request.pushType == "urgent" && request.priority == 0;
+    }));
 }
 
 void
