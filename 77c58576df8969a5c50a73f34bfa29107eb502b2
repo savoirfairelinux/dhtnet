@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "688bdebd_df755b07",
+        "filename": "src/ice_transport.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 589,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-15T19:12:15Z",
+      "side": 1,
+      "message": "[warning] Line 589: 🟡 When `PJ_IOQUEUE_MAX_HANDLES` is 64 (the common default), this expression still creates a 64-handle queue, while the TCP wake reader now consumes one handle. That reduces the capacity available to ICE sockets from 64 to 63 and can make registration fail for transports that reach the previous limit. Please reserve a handle without reducing the existing ICE capacity where the platform allows it, or otherwise explicitly handle the reduced-capacity case.",
+      "revId": "77c58576df8969a5c50a73f34bfa29107eb502b2",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    }
+  ]
+}
