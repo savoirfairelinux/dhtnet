@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "a4500ddf_28522990",
+        "filename": "src/ice_transport.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 1553,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-15T19:16:29Z",
+      "side": 1,
+      "message": "[error] Line 1553: 🔴 PJNATH has a separate `PJ_ICE_MAX_CAND` limit and drops remote candidates once it fills its array. An offer with that many distinct candidates before the only passive listener will therefore still lose the listener, even though `startIce()` succeeds. Preserve the full offer by handling this limit in PJNATH (or explicitly fail oversized offers), and cover it with distinct candidates beyond that limit; the current test repeats one candidate, which PJNATH deduplicates.",
+      "revId": "dc1f384a342b6c0eee28d1c4c57d69b312138f75",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    }
+  ]
+}
