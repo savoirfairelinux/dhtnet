@@ -159,6 +159,8 @@ public:
     std::vector<std::pair<IpAddr, IpAddr>> setupUpnpReflexiveCandidates();
     void setDefaultRemoteAddress(unsigned comp_id, const IpAddr& addr);
     IpAddr getDefaultRemoteAddress(unsigned comp_id) const;
+    pj_status_t initWakeup();
+    void wakeup();
     bool handleEvents(unsigned max_msec);
     int flushTimerHeapAndIoQueue();
     int checkEventQueue(int maxEventToPoll);
@@ -232,6 +234,9 @@ public:
     // IO/Timer events are handled by following thread
     std::thread thread_ {};
     std::atomic_bool threadTerminateFlags_ {false};
+    pj_activesock_t* wakeReader_ {nullptr};
+    pj_sock_t wakeWriter_ {PJ_INVALID_SOCKET};
+    std::atomic_bool wakePending_ {false};
 
     // Wait data on components
     mutable std::mutex sendDataMutex_ {};
@@ -368,8 +373,13 @@ IceTransport::Impl::~Impl()
     threadTerminateFlags_ = true;
 
     if (thread_.joinable()) {
+        wakeup();
         thread_.join();
     }
+    if (wakeReader_)
+        pj_activesock_close(wakeReader_);
+    if (wakeWriter_ != PJ_INVALID_SOCKET)
+        pj_sock_close(wakeWriter_);
 
     if (icest_) {
         pj_ice_strans* strans = nullptr;
@@ -403,13 +413,12 @@ IceTransport::Impl::~Impl()
             if (logger_)
                 logger_->warn("[ice:{}] Unexpected left events in I/O queue", fmt::ptr(this));
         }
-
-        if (config_.stun_cfg.ioqueue)
-            pj_ioqueue_destroy(config_.stun_cfg.ioqueue);
-
-        if (config_.stun_cfg.timer_heap)
-            pj_timer_heap_destroy(config_.stun_cfg.timer_heap);
     }
+
+    if (config_.stun_cfg.ioqueue)
+        pj_ioqueue_destroy(config_.stun_cfg.ioqueue);
+    if (config_.stun_cfg.timer_heap)
+        pj_timer_heap_destroy(config_.stun_cfg.timer_heap);
 
     if (scb)
         scb();
@@ -457,6 +466,11 @@ IceTransport::Impl::initIceInstance(const IceTransportOptions& options)
         config_.protocol = PJ_ICE_TP_TCP;
         config_.stun.conn_type = PJ_STUN_TP_TCP;
         config_.turn.conn_type = PJ_TURN_TP_TCP;
+        // Our checks can finish before the controller receives the SDP answer.
+        // Allow it a full TCP connect interval to nominate a valid pair.
+        auto& wait = config_.opt.controlled_agent_want_nom_timeout;
+        if (wait >= 0)
+            wait = std::max<int>(wait, PJ_ICE_TCP_CONNECTION_TIMEOUT);
     } else {
         config_.protocol = PJ_ICE_TP_UDP;
         config_.stun.conn_type = PJ_STUN_TP_UDP;
@@ -574,9 +588,14 @@ IceTransport::Impl::initIceInstance(const IceTransportOptions& options)
     for (auto& server : turnServers_)
         add_turn_server(*pool_, config_, server, logger_);
 
-    static constexpr auto IOQUEUE_MAX_HANDLES = std::min(PJ_IOQUEUE_MAX_HANDLES, 64);
+    const auto maxHandles = std::min(PJ_IOQUEUE_MAX_HANDLES, 64 + (isTcp_ ? 1 : 0));
     TRY(pj_timer_heap_create(pool_.get(), 100, &config_.stun_cfg.timer_heap));
-    TRY(pj_ioqueue_create(pool_.get(), IOQUEUE_MAX_HANDLES, &config_.stun_cfg.ioqueue));
+    TRY(pj_ioqueue_create(pool_.get(), maxHandles, &config_.stun_cfg.ioqueue));
+    if (isTcp_) {
+        if (auto status = initWakeup(); status != PJ_SUCCESS and logger_)
+            logger_->warn("[ice:{}] Using timed I/O polling only: {}", fmt::ptr(this), sip_utils::sip_strerror(status));
+    }
+
     std::ostringstream sessionName {};
     // We use the instance pointer as the PJNATH session name in order
     // to easily identify the logs reported by PJNATH.
@@ -633,6 +652,71 @@ IceTransport::Impl::_isFailed() const
     if (auto* icest = icest_)
         return pj_ice_strans_get_state(icest) == PJ_ICE_STRANS_STATE_FAILED;
     return false;
+}
+
+pj_status_t
+IceTransport::Impl::initWakeup()
+{
+    // A timer scheduled on another thread cannot interrupt pj_ioqueue_poll().
+#if defined(PJ_SOCK_HAS_SOCKETPAIR) && PJ_SOCK_HAS_SOCKETPAIR
+    const auto family = pj_AF_UNIX();
+#else
+    const auto family = pj_AF_INET();
+#endif
+    pj_sock_t pair[2];
+    auto status = pj_sock_socketpair(family, pj_SOCK_DGRAM() | pj_SOCK_CLOEXEC(), 0, pair);
+    if (status != PJ_SUCCESS)
+        return status;
+
+    pj_activesock_cb cb {};
+    cb.on_data_read = [](pj_activesock_t* sock, void*, pj_size_t, pj_status_t status, pj_size_t*) -> pj_bool_t {
+        auto* self = static_cast<Impl*>(pj_activesock_get_user_data(sock));
+        if (status != PJ_SUCCESS) {
+            if (self->logger_)
+                self->logger_->warn("[ice:{}] I/O wakeup read failed: {}",
+                                    fmt::ptr(self),
+                                    sip_utils::sip_strerror(status));
+            return PJ_FALSE;
+        }
+        self->wakePending_ = false;
+        return PJ_TRUE;
+    };
+    status = pj_activesock_create(pool_.get(),
+                                  pair[0],
+                                  pj_SOCK_DGRAM(),
+                                  nullptr,
+                                  config_.stun_cfg.ioqueue,
+                                  &cb,
+                                  this,
+                                  &wakeReader_);
+    if (status != PJ_SUCCESS) {
+        pj_sock_close(pair[0]);
+        pj_sock_close(pair[1]);
+        return status;
+    }
+    status = pj_activesock_start_read(wakeReader_, pool_.get(), 1, 0);
+    if (status != PJ_SUCCESS) {
+        pj_activesock_close(wakeReader_);
+        wakeReader_ = nullptr;
+        pj_sock_close(pair[1]);
+        return status;
+    }
+    wakeWriter_ = pair[1];
+    return PJ_SUCCESS;
+}
+
+void
+IceTransport::Impl::wakeup()
+{
+    if (wakeWriter_ == PJ_INVALID_SOCKET or wakePending_.exchange(true))
+        return;
+
+    pj_ssize_t len = 1;
+    if (auto status = pj_sock_send(wakeWriter_, "w", &len, 0); status != PJ_SUCCESS) {
+        wakePending_ = false;
+        if (logger_)
+            logger_->warn("[ice:{}] I/O wakeup failed: {}", fmt::ptr(this), sip_utils::sip_strerror(status));
+    }
 }
 
 bool
@@ -1429,6 +1513,7 @@ IceTransport::startIce(const Attribute& rem_attrs, std::vector<IceCandidate>&& r
         return false;
     }
 
+    pimpl_->wakeup();
     return true;
 }
 
@@ -1456,12 +1541,6 @@ IceTransport::startIce(const SDP& sdp)
         }
     }
 
-    if (pimpl_->logger_)
-        pimpl_->logger_->debug("[ice:{}] Negotiation starting {:d} remote candidate(s)",
-                               fmt::ptr(pimpl_),
-                               sdp.candidates.size());
-    pj_str_t ufrag, pwd;
-
     std::vector<IceCandidate> rem_candidates;
     rem_candidates.reserve(sdp.candidates.size());
     IceCandidate cand;
@@ -1470,19 +1549,7 @@ IceTransport::startIce(const SDP& sdp)
             rem_candidates.emplace_back(cand);
     }
 
-    auto status = pj_ice_strans_start_ice(pimpl_->icest_,
-                                          pj_strset(&ufrag, (char*) sdp.ufrag.c_str(), sdp.ufrag.size()),
-                                          pj_strset(&pwd, (char*) sdp.pwd.c_str(), sdp.pwd.size()),
-                                          rem_candidates.size(),
-                                          rem_candidates.data());
-    if (status != PJ_SUCCESS) {
-        if (pimpl_->logger_)
-            pimpl_->logger_->error("[ice:{}] Start failed: {:s}", fmt::ptr(pimpl_), sip_utils::sip_strerror(status));
-        pimpl_->is_stopped_ = true;
-        return false;
-    }
-
-    return true;
+    return startIce({sdp.ufrag, sdp.pwd}, std::move(rem_candidates));
 }
 
 void
