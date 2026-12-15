@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "e1a77bcc_1aecd1f7",
+        "filename": "src/connectionmanager.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 993,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-15T00:11:04Z",
+      "side": 1,
+      "message": "[warning] Line 993: 🟡 When `promote` is true, this removes a matching unique-name operation from its existing map even if `pc.requested` is already true. The old socket can still deliver and create that channel, but its completion no longer finds the operation; the new socket then sends the same unique channel request, risking a duplicate channel and losing the original completion. If the matching operation has already been requested, chain the callback to that operation instead of migrating it; only move an unsent operation.",
+      "revId": "067ea339b2bb2d0c5f16673cdae927ffe0c7b4ca",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    }
+  ]
+}
