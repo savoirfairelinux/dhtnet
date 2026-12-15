@@ -127,6 +127,7 @@ public:
      */
     bool setSlaveSession();
     bool createIceSession(pj_ice_sess_role role);
+    bool startChecks(std::string_view ufrag, std::string_view pwd, const std::vector<IceCandidate>& candidates);
 
     void getUFragPwd();
 
@@ -1457,14 +1458,6 @@ IceTransport::startIce(const Attribute& rem_attrs, std::vector<IceCandidate>&& r
         return false;
     }
 
-    // pj_ice_strans_start_ice crashes if remote candidates array is empty
-    if (rem_candidates.empty()) {
-        if (pimpl_->logger_)
-            pimpl_->logger_->error("[ice:{}] Start failed: no remote candidates", fmt::ptr(pimpl_.get()));
-        pimpl_->is_stopped_ = true;
-        return false;
-    }
-
     auto comp_cnt = std::max(1u, getComponentCount());
     if (rem_candidates.size() / comp_cnt > PJ_ICE_ST_MAX_CAND - 1) {
         std::vector<IceCandidate> rcands;
@@ -1493,27 +1486,35 @@ IceTransport::startIce(const Attribute& rem_attrs, std::vector<IceCandidate>&& r
         rem_candidates = std::move(rcands);
     }
 
-    pj_str_t ufrag, pwd;
-    if (pimpl_->logger_)
-        pimpl_->logger_->debug("[ice:{}] Negotiation starting {:d} remote candidate(s)",
-                               fmt::ptr(pimpl_),
-                               rem_candidates.size());
+    return pimpl_->startChecks(rem_attrs.ufrag, rem_attrs.pwd, rem_candidates);
+}
 
-    auto status = pj_ice_strans_start_ice(pimpl_->icest_,
-                                          pj_strset(&ufrag, (char*) rem_attrs.ufrag.c_str(), rem_attrs.ufrag.size()),
-                                          pj_strset(&pwd, (char*) rem_attrs.pwd.c_str(), rem_attrs.pwd.size()),
-                                          rem_candidates.size(),
-                                          rem_candidates.data());
-    if (status != PJ_SUCCESS) {
-        if (pimpl_->logger_)
-            pimpl_->logger_->error("[ice:{}] Start failed: {:s}",
-                                   fmt::ptr(pimpl_.get()),
-                                   sip_utils::sip_strerror(status));
-        pimpl_->is_stopped_ = true;
+bool
+IceTransport::Impl::startChecks(std::string_view ufrag,
+                                std::string_view pwd,
+                                const std::vector<IceCandidate>& candidates)
+{
+    if (candidates.empty()) {
+        if (logger_)
+            logger_->error("[ice:{}] Start failed: no remote candidates", fmt::ptr(this));
+        is_stopped_ = true;
         return false;
     }
 
-    pimpl_->wakeup();
+    if (logger_)
+        logger_->debug("[ice:{}] Negotiation starting {:d} remote candidate(s)", fmt::ptr(this), candidates.size());
+
+    const auto user = sip_utils::CONST_PJ_STR(ufrag);
+    const auto password = sip_utils::CONST_PJ_STR(pwd);
+    auto status = pj_ice_strans_start_ice(icest_, &user, &password, candidates.size(), candidates.data());
+    if (status != PJ_SUCCESS) {
+        if (logger_)
+            logger_->error("[ice:{}] Start failed: {:s}", fmt::ptr(this), sip_utils::sip_strerror(status));
+        is_stopped_ = true;
+        return false;
+    }
+
+    wakeup();
     return true;
 }
 
@@ -1549,7 +1550,7 @@ IceTransport::startIce(const SDP& sdp)
             rem_candidates.emplace_back(cand);
     }
 
-    return startIce({sdp.ufrag, sdp.pwd}, std::move(rem_candidates));
+    return pimpl_->startChecks(sdp.ufrag, sdp.pwd, rem_candidates);
 }
 
 void

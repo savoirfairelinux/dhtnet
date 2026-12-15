@@ -110,7 +110,10 @@ IceLocalTest::testStartDuringIdlePoll()
     bool connected = false;
     peer.async_accept([&](const std::error_code& ec, asio::ip::tcp::socket) { connected = not ec; });
     const auto port = std::to_string(peer.local_endpoint().port());
-    SDP sdp {"peer", ice->getLocalAttributes().pwd, {"H1 1 TCP 123 127.0.0.1 " + port + " typ host tcptype passive"}};
+    SDP sdp {"peer", ice->getLocalAttributes().pwd, {}};
+    // The only listener is beyond the first eight host candidates.
+    sdp.candidates.assign(PJ_ICE_ST_MAX_CAND, "H2 1 TCP 122 127.0.0.1 9 typ host tcptype active");
+    sdp.candidates.back() = "H1 1 TCP 123 127.0.0.1 " + port + " typ host tcptype passive";
 
     // Let the ICE thread enter its idle poll. Observe connect, not nomination.
     std::this_thread::sleep_for(40ms);
