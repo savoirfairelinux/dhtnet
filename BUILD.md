@@ -76,6 +76,16 @@ make -j
 sudo make install
 ```
 
+### ICE tests
+
+Run `ctest -R '^tests_iceLocal$'` from the build directory to test candidate parsing
+and TCP negotiation without public servers. For `tests_ice`, set
+`DHTNET_TEST_TURN=host:port` to use an IPv4 TURN server that supports TCP relay
+allocations with the test username, password, and realm `sfl`. The two relay
+tests then use local candidates for TURN permissions instead of requiring a
+public address learned from the DHT. Other tests in `tests_ice` still use the
+public DHT.
+
 ## Building with Docker
 
 DHTNet includes a multi-stage Dockerfile that allows you to build the project in an isolated environment:
