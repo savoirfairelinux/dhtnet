@@ -1476,6 +1476,13 @@ IceTransport::startIce(const SDP& sdp)
             rem_candidates.emplace_back(cand);
     }
 
+    if (rem_candidates.empty()) {
+        if (pimpl_->logger_)
+            pimpl_->logger_->error("[ice:{}] Start failed: no remote candidates", fmt::ptr(pimpl_));
+        pimpl_->is_stopped_ = true;
+        return false;
+    }
+
     auto status = pj_ice_strans_start_ice(pimpl_->icest_,
                                           pj_strset(&ufrag, (char*) sdp.ufrag.c_str(), sdp.ufrag.size()),
                                           pj_strset(&pwd, (char*) sdp.pwd.c_str(), sdp.pwd.size()),
@@ -1654,95 +1661,105 @@ IceTransport::parseIceAttributeLine(unsigned streamIdx, const std::string& line,
         throw std::runtime_error(fmt::format("Stream index {:d} is invalid!", streamIdx));
     }
 
-    int af, cnt;
-    char foundation[32], transport[12], ipaddr[80], type[32], tcp_type[32];
-    pj_str_t tmpaddr;
-    unsigned comp_id, prio, port;
-    pj_status_t status;
-    pj_bool_t is_tcp = PJ_FALSE;
-
-    // Parse ICE attribute line according to RFC-6544 section 4.5.
-    // TODO/WARNING: There is no fail-safe in case of malformed attributes.
-    cnt = sscanf(line.c_str(),
-                 "%31s %u %11s %u %79s %u typ %31s tcptype %31s\n",
-                 foundation,
-                 &comp_id,
-                 transport,
-                 &prio,
-                 ipaddr,
-                 &port,
-                 type,
-                 tcp_type);
-    if (cnt != 7 && cnt != 8) {
+    const auto invalid = [&](const char* reason) {
         if (pimpl_->logger_)
-            pimpl_->logger_->error("[ice:{}] Invalid ICE candidate line: {:s}", fmt::ptr(pimpl_), line);
+            pimpl_->logger_->warn("[ice:{}] Invalid ICE candidate ({}): {}", fmt::ptr(pimpl_), reason, line);
         return false;
-    }
+    };
+    const auto matches = [](std::string_view value, const char* token) {
+        const auto str = sip_utils::CONST_PJ_STR(value);
+        return pj_stricmp2(&str, token) == 0;
+    };
+    const auto number = [](std::string_view field, auto& value) {
+        const auto end = field.data() + field.size();
+        const auto [ptr, ec] = std::from_chars(field.data(), end, value);
+        return ec == std::errc() and ptr == end;
+    };
 
-    if (strcmp(transport, "TCP") == 0) {
-        is_tcp = PJ_TRUE;
-    }
+    const auto fields = split_string(line, " \t\r\n");
+    if (fields.size() < 8 or fields.size() % 2 or fields[0].size() > 32 or not matches(fields[6], "typ")
+        or line.find('\0') != std::string::npos)
+        return invalid("format");
 
-    pj_bzero(&cand, sizeof(IceCandidate));
+    IceCandidate parsed {};
+    unsigned compId;
+    pj_uint16_t port;
+    if (not number(fields[1], compId) or not compId or compId > pimpl_->compCount_ or not number(fields[3], parsed.prio)
+        or not number(fields[5], port) or not port)
+        return invalid("component, priority or port");
 
-    if (strcmp(type, "host") == 0)
-        cand.type = PJ_ICE_CAND_TYPE_HOST;
-    else if (strcmp(type, "srflx") == 0)
-        cand.type = PJ_ICE_CAND_TYPE_SRFLX;
-    else if (strcmp(type, "prflx") == 0)
-        cand.type = PJ_ICE_CAND_TYPE_PRFLX;
-    else if (strcmp(type, "relay") == 0)
-        cand.type = PJ_ICE_CAND_TYPE_RELAYED;
-    else {
-        if (pimpl_->logger_)
-            pimpl_->logger_->warn("[ice:{}] Invalid remote candidate type '{:s}'", fmt::ptr(pimpl_), type);
-        return false;
-    }
+    // SDP numbers components per media stream; older peers use absolute IDs.
+    if (compId <= pimpl_->compCountPerStream_)
+        compId += pimpl_->compCountPerStream_ * streamIdx;
+    parsed.comp_id = static_cast<pj_uint8_t>(compId);
 
-    if (is_tcp) {
-        if (strcmp(tcp_type, "active") == 0)
-            cand.transport = PJ_CAND_TCP_ACTIVE;
-        else if (strcmp(tcp_type, "passive") == 0)
-            cand.transport = PJ_CAND_TCP_PASSIVE;
-        else if (strcmp(tcp_type, "so") == 0)
-            cand.transport = PJ_CAND_TCP_SO;
-        else {
-            if (pimpl_->logger_)
-                pimpl_->logger_->warn("[ice:{}] Invalid transport type type '{:s}'", fmt::ptr(pimpl_), tcp_type);
-            return false;
+    if (matches(fields[7], "host"))
+        parsed.type = PJ_ICE_CAND_TYPE_HOST;
+    else if (matches(fields[7], "srflx"))
+        parsed.type = PJ_ICE_CAND_TYPE_SRFLX;
+    else if (matches(fields[7], "prflx"))
+        parsed.type = PJ_ICE_CAND_TYPE_PRFLX;
+    else if (matches(fields[7], "relay"))
+        parsed.type = PJ_ICE_CAND_TYPE_RELAYED;
+    else
+        return invalid("candidate type");
+
+    // RFC 6544 section 4.5 allows raddr and rport before tcptype.
+    std::string_view tcpType, relatedAddr;
+    pj_uint16_t relatedPort = 0;
+    bool hasRelatedPort = false;
+    for (size_t i = 8; i < fields.size(); i += 2) {
+        const auto value = fields[i + 1];
+        if (matches(fields[i], "tcptype")) {
+            if (not tcpType.empty())
+                return invalid("duplicate tcptype");
+            tcpType = value;
+        } else if (matches(fields[i], "raddr")) {
+            if (not relatedAddr.empty())
+                return invalid("duplicate raddr");
+            relatedAddr = value;
+        } else if (matches(fields[i], "rport")) {
+            if (hasRelatedPort or not number(value, relatedPort))
+                return invalid("rport");
+            hasRelatedPort = true;
         }
+    }
+
+    if (matches(fields[2], "TCP")) {
+        if (matches(tcpType, "active"))
+            parsed.transport = PJ_CAND_TCP_ACTIVE;
+        else if (matches(tcpType, "passive"))
+            parsed.transport = PJ_CAND_TCP_PASSIVE;
+        else if (matches(tcpType, "so"))
+            parsed.transport = PJ_CAND_TCP_SO;
+        else
+            return invalid("missing or invalid tcptype");
+    } else if (matches(fields[2], "UDP") and tcpType.empty()) {
+        parsed.transport = PJ_CAND_UDP;
     } else {
-        cand.transport = PJ_CAND_UDP;
+        return invalid("transport");
     }
 
-    // If the component ID is enumerated relative to media, convert
-    // it to absolute enumeration.
-    if (comp_id <= pimpl_->compCountPerStream_) {
-        comp_id += pimpl_->compCountPerStream_ * streamIdx;
-    }
-    cand.comp_id = (pj_uint8_t) comp_id;
-
-    cand.prio = prio;
-
-    if (strchr(ipaddr, ':'))
-        af = pj_AF_INET6();
-    else {
-        af = pj_AF_INET();
-        pimpl_->onlyIPv4Private_ &= IpAddr(ipaddr).isPrivate();
+    if (not relatedAddr.empty()) {
+        const auto af = relatedAddr.find(':') == std::string_view::npos ? pj_AF_INET() : pj_AF_INET6();
+        const auto addr = sip_utils::CONST_PJ_STR(relatedAddr);
+        if (pj_sockaddr_init(af, &parsed.rel_addr, nullptr, relatedPort) != PJ_SUCCESS
+            or pj_inet_pton(af, &addr, pj_sockaddr_get_addr(&parsed.rel_addr)) != PJ_SUCCESS) {
+            // The related address is informational; don't resolve hostnames or discard the candidate.
+            parsed.rel_addr = {};
+        }
     }
 
-    tmpaddr = pj_str(ipaddr);
-    pj_sockaddr_init(af, &cand.addr, NULL, 0);
-    status = pj_sockaddr_set_str_addr(af, &cand.addr, &tmpaddr);
-    if (status != PJ_SUCCESS) {
-        if (pimpl_->logger_)
-            pimpl_->logger_->warn("[ice:{}] Invalid IP address '{:s}'", fmt::ptr(pimpl_), ipaddr);
-        return false;
-    }
+    const auto af = fields[4].find(':') == std::string_view::npos ? pj_AF_INET() : pj_AF_INET6();
+    const auto addr = sip_utils::CONST_PJ_STR(fields[4]);
+    if (addr.slen >= PJ_MAX_HOSTNAME or pj_sockaddr_init(af, &parsed.addr, &addr, port) != PJ_SUCCESS)
+        return invalid("address");
+    if (af == pj_AF_INET())
+        pimpl_->onlyIPv4Private_ &= IpAddr(parsed.addr).isPrivate();
 
-    pj_sockaddr_set_port(&cand.addr, (pj_uint16_t) port);
-    pj_strdup2(pimpl_->pool_.get(), &cand.foundation, foundation);
-
+    const auto foundation = sip_utils::CONST_PJ_STR(fields[0]);
+    pj_strdup(pimpl_->pool_.get(), &parsed.foundation, &foundation);
+    cand = parsed;
     return true;
 }
 

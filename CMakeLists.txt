@@ -428,6 +428,10 @@ if (BUILD_TESTING AND NOT MSVC)
     target_link_libraries(tests_ice PRIVATE dhtnet fmt::fmt PkgConfig::Cppunit)
     add_test(NAME tests_ice COMMAND tests_ice)
 
+    add_executable(tests_iceLocal tests/iceLocal.cpp)
+    target_link_libraries(tests_iceLocal PRIVATE dhtnet fmt::fmt PkgConfig::Cppunit)
+    add_test(NAME tests_iceLocal COMMAND tests_iceLocal)
+
     add_executable(tests_turnCache tests/turnCache.cpp)
     target_link_libraries(tests_turnCache PRIVATE dhtnet fmt::fmt PkgConfig::Cppunit)
     add_test(NAME tests_turnCache  COMMAND tests_turnCache)
