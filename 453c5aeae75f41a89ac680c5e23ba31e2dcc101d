@@ -1,0 +1,38 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "ab5aaf4b_c19cd2b6",
+        "filename": "src/ice_transport.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 1727,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-15T19:10:17Z",
+      "side": 1,
+      "message": "[error] Line 1727: 🔴 Rejecting unsupported transports can leave `startIce(const SDP\u0026)` with no parsed candidates, but that overload still passes the empty array to `pj_ice_strans_start_ice`, which the other overload explicitly documents as crashing. Guard the empty result in that overload and return failure before calling PJSIP; cover an SDP containing only rejected candidates.",
+      "revId": "453c5aeae75f41a89ac680c5e23ba31e2dcc101d",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "3d7c95d9_df16f3e6",
+        "filename": "src/ice_transport.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 1734,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-15T19:10:17Z",
+      "side": 1,
+      "message": "[error] Line 1734: 🔴 A related address may be an FQDN, but `pj_inet_pton` accepts only numeric literals. A valid UDP relay/srflx candidate with `raddr host.example` was previously accepted and is now discarded, potentially preventing connectivity. Resolve related addresses as for the candidate address, or retain the candidate when its informational related address cannot be resolved.",
+      "revId": "453c5aeae75f41a89ac680c5e23ba31e2dcc101d",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    }
+  ]
+}
