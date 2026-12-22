@@ -431,6 +431,11 @@ if (BUILD_TESTING AND NOT MSVC)
     target_link_libraries(tests_iceLocal PRIVATE dhtnet fmt::fmt PkgConfig::Cppunit)
     add_test(NAME tests_iceLocal COMMAND tests_iceLocal)
 
+    add_executable(tests_iceSend tests/iceSend.cpp)
+    target_link_libraries(tests_iceSend PRIVATE dhtnet PkgConfig::Cppunit)
+    add_test(NAME tests_iceSend COMMAND tests_iceSend)
+    set_tests_properties(tests_iceSend PROPERTIES TIMEOUT 60)
+
     add_executable(tests_turnCache tests/turnCache.cpp)
     target_link_libraries(tests_turnCache PRIVATE dhtnet fmt::fmt PkgConfig::Cppunit)
     add_test(NAME tests_turnCache  COMMAND tests_turnCache)

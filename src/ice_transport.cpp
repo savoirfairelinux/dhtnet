@@ -143,7 +143,7 @@ public:
     IpAddr getLocalAddress(unsigned comp_id) const;
     IpAddr getRemoteAddress(unsigned comp_id) const;
     static const char* getCandidateType(const pj_ice_sess_cand* cand);
-    bool isTcpEnabled() const { return config_.protocol == PJ_ICE_TP_TCP; }
+    bool isTcpEnabled() const { return isTcp_; }
     bool addStunConfig(int af);
     void requestUpnpMappings();
     bool hasUpnp() const;
@@ -294,9 +294,8 @@ add_stun_server(pj_pool_t& pool,
     // Given URI is unable to be DNS resolved or not IPv4 or IPv6?
     // This prevents a crash into PJSIP when ip.toString() is called.
     if (ip.getFamily() == AF_UNSPEC) {
-        /*JAMI_DBG("[ice (%s)] STUN server '%s' not used, unresolvable address",
-                 (cfg.protocol == PJ_ICE_TP_TCP ? "TCP" : "UDP"),
-                 info.uri.c_str());*/
+        if (logger)
+            logger->debug("STUN server '{}' not used, unresolvable address", info.uri);
         return;
     }
 
@@ -340,6 +339,7 @@ add_turn_server(pj_pool_t& pool,
         turn.port = PJ_STUN_PORT;
     turn.cfg.max_pkt_size = STUN_MAX_PACKET_SIZE;
     turn.conn_type = cfg.turn.conn_type;
+    turn.alloc_param.peer_conn_type = cfg.turn.alloc_param.peer_conn_type;
 
     // Authorization (only static plain password supported yet)
     if (not info.password.empty()) {
@@ -454,15 +454,9 @@ IceTransport::Impl::initIceInstance(const IceTransportOptions& options)
     }
 
     config_ = factory->getIceCfg(); // config copy
-    if (isTcp_) {
-        config_.protocol = PJ_ICE_TP_TCP;
-        config_.stun.conn_type = PJ_STUN_TP_TCP;
-        config_.turn.conn_type = PJ_TURN_TP_TCP;
-    } else {
-        config_.protocol = PJ_ICE_TP_UDP;
-        config_.stun.conn_type = PJ_STUN_TP_UDP;
-        config_.turn.conn_type = PJ_TURN_TP_UDP;
-    }
+    config_.stun.conn_type = isTcp_ ? PJ_STUN_TP_TCP : PJ_STUN_TP_UDP;
+    config_.turn.conn_type = isTcp_ ? PJ_TURN_TP_TCP : PJ_TURN_TP_UDP;
+    config_.turn.alloc_param.peer_conn_type = isTcp_ ? PJ_TURN_TP_TCP : PJ_TURN_TP_UDP;
     if (options.qosType.size() == 1) {
         config_.stun.cfg.qos_type = (pj_qos_type) options.qosType[0];
         config_.turn.cfg.qos_type = (pj_qos_type) options.qosType[0];
@@ -750,18 +744,19 @@ IceTransport::Impl::onComplete(pj_ice_strans*, pj_ice_strans_op op, pj_status_t 
                          : op == PJ_ICE_STRANS_OP_NEGOTIATION ? "negotiation"
                                                               : "unknown_op";
 
+    const auto* transport = isTcpEnabled() ? "TCP" : "UDP";
     const bool done = status == PJ_SUCCESS;
     if (done) {
         if (logger_)
             logger_->debug("[ice:{}] {:s} {:s} success",
                            fmt::ptr(this),
-                           (config_.protocol == PJ_ICE_TP_TCP ? "TCP" : "UDP"),
+                           transport,
                            opname);
     } else {
         if (logger_)
             logger_->error("[ice:{}] {:s} {:s} failed: {:s}",
                            fmt::ptr(this),
-                           (config_.protocol == PJ_ICE_TP_TCP ? "TCP" : "UDP"),
+                           transport,
                            opname,
                            sip_utils::sip_strerror(status));
     }
@@ -781,7 +776,7 @@ IceTransport::Impl::onComplete(pj_ice_strans*, pj_ice_strans_op op, pj_status_t 
             if (logger_)
                 logger_->debug("[ice:{}] {:s} connection pairs ([comp id] local [type] ↔ remote [type]):\n{:s}",
                                fmt::ptr(this),
-                               (config_.protocol == PJ_ICE_TP_TCP ? "TCP" : "UDP"),
+                               transport,
                                link());
         }
         if (on_negodone_cb_)
@@ -952,11 +947,6 @@ IceTransport::Impl::addStunConfig(int af)
     stun.cfg.max_pkt_size = STUN_MAX_PACKET_SIZE;
     stun.af = af;
     stun.conn_type = config_.stun.conn_type;
-
-    // if (logger_)
-    //     logger_->debug("[ice:{}] Added host STUN config for {:s} transport",
-    //         fmt::ptr(this),
-    //         config_.protocol == PJ_ICE_TP_TCP ? "TCP" : "UDP");
 
     return true;
 }
@@ -1861,10 +1851,12 @@ IceTransport::send(unsigned compId, const unsigned char* buf, size_t len)
             return -1;
         }
 
-        // PJPROJECT reports payload bytes, excluding the RFC 4571 header.
-        if (static_cast<size_t>(sent) != len) {
+        // Older PJPROJECT includes the two-byte RFC 4571 header in the count.
+        constexpr size_t headerSize = 2;
+        const auto sentBytes = static_cast<size_t>(sent);
+        if (sentBytes != len && (sentBytes < headerSize || sentBytes - headerSize != len)) {
             if (pimpl_->logger_)
-                pimpl_->logger_->error("[ice:{}] Incorrect number of bytes sent (expected: {}, actual: {})",
+                pimpl_->logger_->error("[ice:{}] Incorrect send completion size (expected {} payload bytes, got {})",
                                        fmt::ptr(pimpl_),
                                        len,
                                        sent);
