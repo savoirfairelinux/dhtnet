@@ -61,6 +61,11 @@ git submodule update --init --recursive
 ```
 This will ensure that you have the correct versions of the Git submodules required for the build process (OpenDHT, PJPROJECT, RESTinio).
 
+If using a different build of the SFL PJPROJECT fork, keep its headers and
+libraries together and rebuild DHTNet when changing revisions. ICE-TCP send
+completions may count either payload bytes alone or include framing, but the
+PJPROJECT ABI is not interchangeable across revisions.
+
 ### 3. Build
 
 Create a build directory and use CMake to configure the build:

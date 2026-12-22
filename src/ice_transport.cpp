@@ -46,6 +46,7 @@ extern "C" {
 #include <sstream>
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <cerrno>
 
 #include "pj/limits.h"
@@ -142,7 +143,7 @@ public:
     IpAddr getLocalAddress(unsigned comp_id) const;
     IpAddr getRemoteAddress(unsigned comp_id) const;
     static const char* getCandidateType(const pj_ice_sess_cand* cand);
-    bool isTcpEnabled() const { return config_.protocol == PJ_ICE_TP_TCP; }
+    bool isTcpEnabled() const { return isTcp_; }
     bool addStunConfig(int af);
     void requestUpnpMappings();
     bool hasUpnp() const;
@@ -236,7 +237,7 @@ public:
     // Wait data on components
     mutable std::mutex sendDataMutex_ {};
     std::condition_variable waitDataCv_ = {};
-    pj_ssize_t lastSentLen_ {0};
+    std::optional<pj_ssize_t> lastSentLen_;
     bool destroying_ {false};
     onShutdownCb scb {};
 
@@ -293,9 +294,8 @@ add_stun_server(pj_pool_t& pool,
     // Given URI is unable to be DNS resolved or not IPv4 or IPv6?
     // This prevents a crash into PJSIP when ip.toString() is called.
     if (ip.getFamily() == AF_UNSPEC) {
-        /*JAMI_DBG("[ice (%s)] STUN server '%s' not used, unresolvable address",
-                 (cfg.protocol == PJ_ICE_TP_TCP ? "TCP" : "UDP"),
-                 info.uri.c_str());*/
+        if (logger)
+            logger->debug("STUN server '{}' not used, unresolvable address", info.uri);
         return;
     }
 
@@ -339,6 +339,7 @@ add_turn_server(pj_pool_t& pool,
         turn.port = PJ_STUN_PORT;
     turn.cfg.max_pkt_size = STUN_MAX_PACKET_SIZE;
     turn.conn_type = cfg.turn.conn_type;
+    turn.alloc_param.peer_conn_type = cfg.turn.alloc_param.peer_conn_type;
 
     // Authorization (only static plain password supported yet)
     if (not info.password.empty()) {
@@ -453,15 +454,9 @@ IceTransport::Impl::initIceInstance(const IceTransportOptions& options)
     }
 
     config_ = factory->getIceCfg(); // config copy
-    if (isTcp_) {
-        config_.protocol = PJ_ICE_TP_TCP;
-        config_.stun.conn_type = PJ_STUN_TP_TCP;
-        config_.turn.conn_type = PJ_TURN_TP_TCP;
-    } else {
-        config_.protocol = PJ_ICE_TP_UDP;
-        config_.stun.conn_type = PJ_STUN_TP_UDP;
-        config_.turn.conn_type = PJ_TURN_TP_UDP;
-    }
+    config_.stun.conn_type = isTcp_ ? PJ_STUN_TP_TCP : PJ_STUN_TP_UDP;
+    config_.turn.conn_type = isTcp_ ? PJ_TURN_TP_TCP : PJ_TURN_TP_UDP;
+    config_.turn.alloc_param.peer_conn_type = isTcp_ ? PJ_TURN_TP_TCP : PJ_TURN_TP_UDP;
     if (options.qosType.size() == 1) {
         config_.stun.cfg.qos_type = (pj_qos_type) options.qosType[0];
         config_.turn.cfg.qos_type = (pj_qos_type) options.qosType[0];
@@ -749,18 +744,19 @@ IceTransport::Impl::onComplete(pj_ice_strans*, pj_ice_strans_op op, pj_status_t 
                          : op == PJ_ICE_STRANS_OP_NEGOTIATION ? "negotiation"
                                                               : "unknown_op";
 
+    const auto* transport = isTcpEnabled() ? "TCP" : "UDP";
     const bool done = status == PJ_SUCCESS;
     if (done) {
         if (logger_)
             logger_->debug("[ice:{}] {:s} {:s} success",
                            fmt::ptr(this),
-                           (config_.protocol == PJ_ICE_TP_TCP ? "TCP" : "UDP"),
+                           transport,
                            opname);
     } else {
         if (logger_)
             logger_->error("[ice:{}] {:s} {:s} failed: {:s}",
                            fmt::ptr(this),
-                           (config_.protocol == PJ_ICE_TP_TCP ? "TCP" : "UDP"),
+                           transport,
                            opname,
                            sip_utils::sip_strerror(status));
     }
@@ -780,7 +776,7 @@ IceTransport::Impl::onComplete(pj_ice_strans*, pj_ice_strans_op op, pj_status_t 
             if (logger_)
                 logger_->debug("[ice:{}] {:s} connection pairs ([comp id] local [type] ↔ remote [type]):\n{:s}",
                                fmt::ptr(this),
-                               (config_.protocol == PJ_ICE_TP_TCP ? "TCP" : "UDP"),
+                               transport,
                                link());
         }
         if (on_negodone_cb_)
@@ -951,11 +947,6 @@ IceTransport::Impl::addStunConfig(int af)
     stun.cfg.max_pkt_size = STUN_MAX_PACKET_SIZE;
     stun.af = af;
     stun.conn_type = config_.stun.conn_type;
-
-    // if (logger_)
-    //     logger_->debug("[ice:{}] Added host STUN config for {:s} transport",
-    //         fmt::ptr(this),
-    //         config_.protocol == PJ_ICE_TP_TCP ? "TCP" : "UDP");
 
     return true;
 }
@@ -1825,9 +1816,9 @@ IceTransport::send(unsigned compId, const unsigned char* buf, size_t len)
     if (status == PJ_EPENDING && isTCPEnabled()) {
         // Wait until the on_data_sent() callback gets called or the IceTransport gets destroyed.
         std::unique_lock dlk(pimpl_->sendDataMutex_);
-        pimpl_->waitDataCv_.wait(dlk, [&] { return pimpl_->lastSentLen_ != 0 or pimpl_->destroying_; });
-        pj_ssize_t sent = pimpl_->lastSentLen_;
-        pimpl_->lastSentLen_ = 0;
+        pimpl_->waitDataCv_.wait(dlk, [&] { return pimpl_->lastSentLen_.has_value() or pimpl_->destroying_; });
+        const auto sent = pimpl_->lastSentLen_.value_or(-PJ_ECANCELLED);
+        pimpl_->lastSentLen_.reset();
 
         // If an error occurred, PJSIP will set the 'sent' parameter of the on_data_sent()
         // callback equal to the negation of the error code.
@@ -1841,18 +1832,14 @@ IceTransport::send(unsigned compId, const unsigned char* buf, size_t len)
             return -1;
         }
 
-        // NOTE; because we are in TCP, the sent size will count the header (2
-        // bytes length).
-        if (sent != len + 2) {
-            // This should never happen. If no error occurred, then PJSIP only calls on_data_sent() for a
-            // given write operation if all the data has been written (see ioqueue_dispatch_write_event).
-            // Getting an incorrect number of bytes here most likely means that we got the callback for a
-            // different operation than the one we were waiting for, thus indicating a bug either in DHTNet
-            // or in PJSIP itself.
+        // Older PJPROJECT includes the two-byte RFC 4571 header in the count.
+        constexpr size_t headerSize = 2;
+        const auto sentBytes = static_cast<size_t>(sent);
+        if (sentBytes != len && (sentBytes < headerSize || sentBytes - headerSize != len)) {
             if (pimpl_->logger_)
-                pimpl_->logger_->error("[ice:{}] Incorrect number of bytes sent (expected: {}, actual: {})",
+                pimpl_->logger_->error("[ice:{}] Incorrect send completion size (expected {} payload bytes, got {})",
                                        fmt::ptr(pimpl_),
-                                       len + 2,
+                                       len,
                                        sent);
             errno = EINVAL;
             return -1;
