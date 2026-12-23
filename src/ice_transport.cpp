@@ -28,13 +28,18 @@
 #if __has_include(<fmt/std.h>)
 #include <fmt/std.h>
 #endif
+#include <opendht/infohash.h>
 #include <opendht/logger.h>
 #include <opendht/utils.h>
+
+#include <gnutls/gnutls.h>
+#include <gnutls/crypto.h>
 
 extern "C" {
 #include <pjlib.h>
 }
 
+#include <array>
 #include <map>
 #include <atomic>
 #include <mutex>
@@ -72,6 +77,10 @@ static constexpr uint16_t IPV4_HEADER_SIZE = 20; ///< Size in bytes of IPv4 pack
 static constexpr int MAX_CANDIDATES {32};
 static constexpr int MAX_DESTRUCTION_TIMEOUT {3000};
 static constexpr int HANDLE_EVENT_DURATION {500};
+// Random bytes in the local ICE credentials, sent hex-encoded.
+// RFC 8445 section 5.3 requires at least 24 bits for the fragment and 128 bits for the password.
+static constexpr size_t ICE_UFRAG_BYTES {4};
+static constexpr size_t ICE_PWD_BYTES {16};
 //==============================================================================
 
 using namespace upnp;
@@ -748,10 +757,7 @@ IceTransport::Impl::onComplete(pj_ice_strans*, pj_ice_strans_op op, pj_status_t 
     const bool done = status == PJ_SUCCESS;
     if (done) {
         if (logger_)
-            logger_->debug("[ice:{}] {:s} {:s} success",
-                           fmt::ptr(this),
-                           transport,
-                           opname);
+            logger_->debug("[ice:{}] {:s} {:s} success", fmt::ptr(this), transport, opname);
     } else {
         if (logger_)
             logger_->error("[ice:{}] {:s} {:s} failed: {:s}",
@@ -911,7 +917,19 @@ IceTransport::Impl::createIceSession(pj_ice_sess_role role)
         return false;
     }
 
-    if (pj_ice_strans_init_ice(icest_, role, nullptr, nullptr) != PJ_SUCCESS) {
+    // Provide the credentials: PJNATH would generate them using rand(), which is predictable.
+    std::array<uint8_t, ICE_UFRAG_BYTES + ICE_PWD_BYTES> random;
+    if (auto err = gnutls_rnd(GNUTLS_RND_RANDOM, random.data(), random.size())) {
+        if (logger_)
+            logger_->error("[ice:{}] Unable to generate ICE credentials: {:s}", fmt::ptr(this), gnutls_strerror(err));
+        return false;
+    }
+    const auto ufrag = dht::toHex(random.data(), ICE_UFRAG_BYTES);
+    const auto pwd = dht::toHex(random.data() + ICE_UFRAG_BYTES, ICE_PWD_BYTES);
+    const pj_str_t pjUfrag = sip_utils::CONST_PJ_STR(ufrag);
+    const pj_str_t pjPwd = sip_utils::CONST_PJ_STR(pwd);
+
+    if (pj_ice_strans_init_ice(icest_, role, &pjUfrag, &pjPwd) != PJ_SUCCESS) {
         if (logger_)
             logger_->error("[ice:{}] pj_ice_strans_init_ice() failed", fmt::ptr(this));
         return false;
@@ -1004,9 +1022,7 @@ IceTransport::Impl::requestUpnpMappings()
     }
 
     std::unique_lock lock(state->mutex);
-    state->cv.wait_for(lock, upnpMappingTimeout_, [&] {
-        return state->failed || state->mappings.size() == compCount_;
-    });
+    state->cv.wait_for(lock, upnpMappingTimeout_, [&] { return state->failed || state->mappings.size() == compCount_; });
     // Remove the notify callback
     for (auto& map : reserved) {
         map->setNotifyCallback(nullptr);
