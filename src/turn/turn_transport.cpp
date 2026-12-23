@@ -228,6 +228,10 @@ TurnTransport::TurnTransport(const TurnTransportParams& params,
     pj_stun_config_init(&pimpl_->stunConfig, &pimpl_->poolCache.factory, 0, nullptr, nullptr);
     // create global timer heap
     TRY(pj_timer_heap_create(pimpl_->pool, 1000, &pimpl_->stunConfig.timer_heap));
+    // The heap is polled by ioJob() and has no locking by default.
+    pj_lock_t* timerLock = nullptr;
+    TRY(pj_lock_create_recursive_mutex(pimpl_->pool, "TurnTransport.timer", &timerLock));
+    pj_timer_heap_set_lock(pimpl_->stunConfig.timer_heap, timerLock, PJ_TRUE);
     // create global ioqueue
     TRY(pj_ioqueue_create(pimpl_->pool, 16, &pimpl_->stunConfig.ioqueue));
     // TURN callbacks

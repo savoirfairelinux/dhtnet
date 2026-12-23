@@ -571,6 +571,11 @@ IceTransport::Impl::initIceInstance(const IceTransportOptions& options)
 
     static constexpr auto IOQUEUE_MAX_HANDLES = std::min(PJ_IOQUEUE_MAX_HANDLES, 64);
     TRY(pj_timer_heap_create(pool_.get(), 100, &config_.stun_cfg.timer_heap));
+    // Timers are scheduled from application threads while handleEvents() polls the heap,
+    // which has no locking by default.
+    pj_lock_t* timerLock = nullptr;
+    TRY(pj_lock_create_recursive_mutex(pool_.get(), "IceTransport.timer", &timerLock));
+    pj_timer_heap_set_lock(config_.stun_cfg.timer_heap, timerLock, PJ_TRUE);
     TRY(pj_ioqueue_create(pool_.get(), IOQUEUE_MAX_HANDLES, &config_.stun_cfg.ioqueue));
     std::ostringstream sessionName {};
     // We use the instance pointer as the PJNATH session name in order
