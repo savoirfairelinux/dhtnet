@@ -21,6 +21,10 @@
 
 #include <cppunit/extensions/HelperMacros.h>
 
+extern "C" {
+#include <pjlib.h>
+}
+
 #include <chrono>
 #include <future>
 #include <vector>
@@ -31,9 +35,11 @@ class IceSendTest : public CppUnit::TestFixture
 {
     CPPUNIT_TEST_SUITE(IceSendTest);
     CPPUNIT_TEST(testTcpSend);
+    CPPUNIT_TEST(testUnpredictableCredentials);
     CPPUNIT_TEST_SUITE_END();
 
     void testTcpSend();
+    void testUnpredictableCredentials();
 };
 
 CPPUNIT_TEST_SUITE_NAMED_REGISTRATION(IceSendTest, "IceSend");
@@ -88,6 +94,31 @@ IceSendTest::testTcpSend()
 
     receiver->setOnRecv(1, {});
     CPPUNIT_ASSERT_EQUAL(ssize_t {0}, sender->send(1, payload.data(), 0));
+}
+
+void
+IceSendTest::testUnpredictableCredentials()
+{
+    using namespace std::chrono_literals;
+
+    IceTransportOptions options;
+    options.factory = std::make_shared<IceTransportFactory>();
+    const auto getCredentials = [&] {
+        // The PJSIP generator is never seeded by DHTNet, so processes share its sequence.
+        pj_srand(1);
+        auto ice = options.factory->createTransport("credentials");
+        ice->initIceInstance(options);
+        CPPUNIT_ASSERT(ice->waitForInitialization(10s));
+        return ice->getLocalAttributes();
+    };
+    const auto first = getCredentials();
+    const auto second = getCredentials();
+    CPPUNIT_ASSERT(first.ufrag != second.ufrag);
+    CPPUNIT_ASSERT(first.pwd != second.pwd);
+
+    // RFC 8445 section 5.3: at least 24 bits of randomness for the fragment and 128 for the password.
+    CPPUNIT_ASSERT(first.ufrag.size() * 4 >= 24);
+    CPPUNIT_ASSERT(first.pwd.size() * 4 >= 128);
 }
 
 } // namespace dhtnet::test
