@@ -16,6 +16,24 @@
       "message": "[error] Line 388: 🔴 `NATPMP_TRYAGAIN` is a positive libnatpmp status, but callers such as `getIgdPublicAddress()` only treat negative results as failures and then consume `response` as if it were populated. On cancellation this can read the uninitialized response and incorrectly mark the IGD/address as valid; mapping callers have the same status ambiguity. Return a distinct negative cancellation result or explicitly handle cancellation/`NATPMP_TRYAGAIN` at each caller before inspecting the response.",
       "revId": "798fcdfc1726f7b6ef86744eb107a89f944e0dd6",
       "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "744b02a5_6d60b512",
+        "filename": "src/upnp/protocol/natpmp/nat_pmp.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 388,
+      "author": {
+        "id": 90
+      },
+      "writtenOn": "2026-12-29T22:16:29Z",
+      "side": 1,
+      "message": "NATPMP_TRYAGAIN is negative: natpmp.h defines it as (-100).\n\nOn cancellation readResponse() therefore returns a negative value. getIgdPublicAddress() and sendMappingRequest() both check `err \u003c 0` right after the call and return before reading `response`. removeAllMappings() only logs the error and never reads `response`.\n\nSo a cancelled request is handled as a failure and the uninitialized response is not used. I don\u0027t think a code change is needed here.",
+      "parentUuid": "dac321e2_26cf606e",
+      "revId": "798fcdfc1726f7b6ef86744eb107a89f944e0dd6",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
     }
   ]
 }
