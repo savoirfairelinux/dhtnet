@@ -142,16 +142,11 @@ public:
     // then the state of all pending mappings is set to FAILED.
     void setIgdDiscoveryTimeout(std::chrono::milliseconds timeout);
 
-    // Set limits on the number of "available" mappings that the UPnPContext
-    // can keep at any given time. An available mapping is one that has been
-    // opened, but isn't being used by any Controller. The context will attempt
-    // to close or open mappings as needed to keep the number of available
-    // mappings between `minCount` and `maxCount`.
+    // Set limits on the spare (unreserved) mapping pool for this transport.
+    // If minCount exceeds maxCount, the minimum is set to zero.
     void setAvailableMappingsLimits(PortType type, unsigned minCount, unsigned maxCount)
     {
-        unsigned index = (type == PortType::TCP) ? 0 : 1;
-        maxAvailableMappings_[index] = maxCount;
-        minAvailableMappings_[index] = (minCount <= maxCount) ? minCount : 0;
+        getAvailableMappingLimits(type) = {minCount <= maxCount ? minCount : 0, maxCount};
     }
 
     // Set the label to add at the start of the mappings description. The full
@@ -217,8 +212,7 @@ private:
     void scheduleMappingsRenewal();
     void _scheduleMappingsRenewal();
 
-    // Add or remove mappings to maintain the number of available mappings
-    // within the limits set by minAvailableMappings_ and maxAvailableMappings_.
+    // Replenish or trim the spare mapping pool for each transport.
     void enforceAvailableMappingsLimits();
 
     // Provision (pre-allocate) the requested number of mappings.
@@ -309,19 +303,17 @@ private:
     // Port ranges for TCP and UDP (in that order).
     std::map<PortType, std::pair<uint16_t, uint16_t>> portRange_ {};
 
-    // Minimum and maximum limits on the number of available
-    // mappings to keep in the list at any given time
-    unsigned minAvailableMappings_[2] {4, 2};
-    unsigned maxAvailableMappings_[2] {8, 8};
-    unsigned getMinAvailableMappings(PortType type)
+    struct MappingPoolLimits
     {
-        unsigned index = (type == PortType::TCP) ? 0 : 1;
-        return minAvailableMappings_[index];
-    }
-    unsigned getMaxAvailableMappings(PortType type)
+        unsigned min;
+        unsigned max;
+    };
+    MappingPoolLimits tcpMappingLimits_ {4, 8};
+    MappingPoolLimits udpMappingLimits_ {2, 8};
+
+    MappingPoolLimits& getAvailableMappingLimits(PortType type)
     {
-        unsigned index = (type == PortType::TCP) ? 0 : 1;
-        return maxAvailableMappings_[index];
+        return type == PortType::TCP ? tcpMappingLimits_ : udpMappingLimits_;
     }
 
     std::shared_ptr<asio::io_context> stateCtx;
