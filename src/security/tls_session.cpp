@@ -1523,7 +1523,7 @@ TlsSession::TlsSessionImpl::handleStateEstablished(TlsSessionState state)
         if (not nextFlush_.empty()) {
             auto now = clock::now();
             if (nextFlush_.front() <= now) {
-                while (nextFlush_.front() <= now)
+                while (not nextFlush_.empty() and nextFlush_.front() <= now)
                     nextFlush_.pop_front();
                 flushRxQueue(lk);
                 return state;
