@@ -105,6 +105,10 @@ UPnPContext::shutdown(std::condition_variable& cv)
     if (logger_)
         logger_->debug("Shutdown UPnPContext instance [{}]", fmt::ptr(this));
 
+    for (auto const& [_, proto] : protocolList_) {
+        proto->prepareShutdown();
+    }
+
     stopUpnp(true);
 
 #if HAVE_LIBUPNP

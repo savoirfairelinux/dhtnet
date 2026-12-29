@@ -84,6 +84,10 @@ public:
     // Get the current host (local) address
     virtual const IpAddr getHostAddress() const = 0;
 
+    // Called from any thread when shutdown begins, before pending operations are flushed.
+    // Implementations should abandon work that isn't needed to release existing mappings.
+    virtual void prepareShutdown() {}
+
     // Terminate
     virtual void terminate() = 0;
 

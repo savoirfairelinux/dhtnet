@@ -41,6 +41,8 @@ constexpr static unsigned int MAPPING_ALLOCATION_LIFETIME {7200};
 constexpr static unsigned int MAX_RESTART_SEARCH_RETRIES {3};
 // Base unit for the timeout between two successive IGD search.
 constexpr static auto NATPMP_SEARCH_RETRY_UNIT {std::chrono::seconds(10)};
+// Max time (in milliseconds) needed to notice that a pending request was cancelled.
+constexpr static int NATPMP_CANCEL_POLL_INTERVAL_MS {100};
 
 class NatPmp : public UPnPProtocol
 {
@@ -81,6 +83,9 @@ public:
     // Get the host (local) address.
     const IpAddr getHostAddress() const override;
 
+    // Cancel any ongoing IGD search and prevent new ones.
+    void prepareShutdown() override;
+
     // Terminate. Nothing to do here, the clean-up is done when
     // the IGD is cleared.
     void terminate() override;
@@ -97,7 +102,9 @@ private:
     void closeNatPmpHandle();
     void getIgdPublicAddress();
     void removeAllMappings();
-    int readResponse(natpmp_t& handle, natpmpresp_t& response);
+    // Blocks until a response is received, the request fails, or `cancelled` becomes true
+    // (in which case NATPMP_TRYAGAIN is returned).
+    int readResponse(natpmp_t& handle, natpmpresp_t& response, const std::atomic_bool& cancelled);
     int sendMappingRequest(Mapping& mapping, uint32_t& lifetime);
 
     // Adds a port mapping.
@@ -147,6 +154,9 @@ private:
 
     // Shutdown synchronization
     bool shutdownComplete_ {false};
+    // Set from other threads to interrupt blocking calls made on the NatPmp thread.
+    std::atomic_bool searchCancelled_ {false};
+    std::atomic_bool terminating_ {false};
 };
 
 } // namespace upnp

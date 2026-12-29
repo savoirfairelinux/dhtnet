@@ -27,6 +27,8 @@
 
 #include <asio/post.hpp>
 
+#include <algorithm>
+
 #ifdef _WIN32
 #define _poll(fds, nfds, timeout) WSAPoll(fds, nfds, timeout)
 #else
@@ -165,8 +167,19 @@ NatPmp::terminate(std::condition_variable& cv)
 }
 
 void
+NatPmp::prepareShutdown()
+{
+    searchCancelled_ = true;
+}
+
+void
 NatPmp::terminate()
 {
+    // The NatPmp thread may be waiting for a response, which can take more than two
+    // minutes if the gateway doesn't support NAT-PMP.
+    searchCancelled_ = true;
+    terminating_ = true;
+
     std::condition_variable cv {};
 
     asio::dispatch(*ioContext, [&] { terminate(cv); });
@@ -208,7 +221,7 @@ void
 NatPmp::searchForIgd()
 {
     std::unique_lock lock(natpmpMutex_);
-    if (shutdownComplete_)
+    if (shutdownComplete_ or searchCancelled_)
         return;
     if (not initialized_) {
         lock.unlock();
@@ -219,7 +232,7 @@ NatPmp::searchForIgd()
     }
 
     // Schedule a retry in case init failed.
-    if (not initialized_) {
+    if (not initialized_ and not searchCancelled_) {
         if (igdSearchCounter_++ < MAX_RESTART_SEARCH_RETRIES) {
             if (logger_)
                 logger_->debug("NAT-PMP: Start search for IGDs. Attempt {}", igdSearchCounter_);
@@ -362,7 +375,7 @@ NatPmp::requestMappingRenew(const Mapping& mapping)
 }
 
 int
-NatPmp::readResponse(natpmp_t& handle, natpmpresp_t& response)
+NatPmp::readResponse(natpmp_t& handle, natpmpresp_t& response, const std::atomic_bool& cancelled)
 {
     int err = 0;
 
@@ -371,6 +384,9 @@ NatPmp::readResponse(natpmp_t& handle, natpmpresp_t& response)
     // libnatpmp's NATPMP_MAX_RETRIES macro, whose default value is 9, in accordance
     // with RFC 6886 (https://datatracker.ietf.org/doc/html/rfc6886#section-3.1).
     do {
+        if (cancelled)
+            return NATPMP_TRYAGAIN;
+
         struct pollfd fds;
         fds.fd = handle.s;
         fds.events = POLLIN;
@@ -391,10 +407,17 @@ NatPmp::readResponse(natpmp_t& handle, natpmpresp_t& response)
         if (millis < 0)
             millis = 0;
 
-        // Wait for data.
-        if (_poll(&fds, 1, millis) == -1) {
+        // Wait for data, waking up regularly to check for cancellation.
+        const int waitMillis = std::min(millis, NATPMP_CANCEL_POLL_INTERVAL_MS);
+        const int ready = _poll(&fds, 1, waitMillis);
+        if (ready == -1) {
             err = NATPMP_ERR_SOCKETERROR;
             break;
+        }
+        if (ready == 0 and waitMillis < millis) {
+            // The deadline for this request hasn't been reached yet.
+            err = NATPMP_TRYAGAIN;
+            continue;
         }
 
         // Read the data.
@@ -421,7 +444,7 @@ NatPmp::sendMappingRequest(Mapping& mapping, uint32_t& lifetime)
 
     // Read the response
     natpmpresp_t response;
-    err = readResponse(natpmpHdl_, response);
+    err = readResponse(natpmpHdl_, response, terminating_);
     if (err < 0) {
         if (logger_)
             logger_->warn("NAT-PMP: Read response on IGD {} failed with error {}",
@@ -600,7 +623,7 @@ NatPmp::getIgdPublicAddress()
     }
 
     natpmpresp_t response;
-    err = readResponse(natpmpHdl_, response);
+    err = readResponse(natpmpHdl_, response, searchCancelled_);
 
     if (err < 0) {
         if (logger_)
@@ -649,7 +672,7 @@ NatPmp::removeAllMappings()
         if (logger_)
             logger_->warn("NAT-PMP: Send close all TCP mappings request failed with error {}", getNatPmpErrorStr(err));
     } else {
-        err = readResponse(natpmpHdl_, response);
+        err = readResponse(natpmpHdl_, response, terminating_);
         if (err < 0 && logger_)
             logger_->warn("NAT-PMP: Failed to read response to TCP mappings deletion request: {}",
                           getNatPmpErrorStr(err));
@@ -659,7 +682,7 @@ NatPmp::removeAllMappings()
         if (logger_)
             logger_->warn("NAT-PMP: Send close all UDP mappings request failed with error {}", getNatPmpErrorStr(err));
     } else {
-        err = readResponse(natpmpHdl_, response);
+        err = readResponse(natpmpHdl_, response, terminating_);
         if (err < 0 && logger_)
             logger_->warn("NAT-PMP: Failed to read response to UDP mappings deletion request: {}",
                           getNatPmpErrorStr(err));
