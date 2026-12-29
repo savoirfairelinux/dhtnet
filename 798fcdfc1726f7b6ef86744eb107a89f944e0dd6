@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "dac321e2_26cf606e",
+        "filename": "src/upnp/protocol/natpmp/nat_pmp.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 388,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-29T21:32:40Z",
+      "side": 1,
+      "message": "[error] Line 388: 🔴 `NATPMP_TRYAGAIN` is a positive libnatpmp status, but callers such as `getIgdPublicAddress()` only treat negative results as failures and then consume `response` as if it were populated. On cancellation this can read the uninitialized response and incorrectly mark the IGD/address as valid; mapping callers have the same status ambiguity. Return a distinct negative cancellation result or explicitly handle cancellation/`NATPMP_TRYAGAIN` at each caller before inspecting the response.",
+      "revId": "798fcdfc1726f7b6ef86744eb107a89f944e0dd6",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    }
+  ]
+}
