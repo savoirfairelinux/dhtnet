@@ -69,6 +69,7 @@ private:
     std::filesystem::path cachePath_;
     TurnTransportParams params_;
     std::atomic_bool enabled_ {false};
+    unsigned configId_ {0};
     /**
      * Avoid to refresh the cache multiple times
      */
@@ -77,9 +78,11 @@ private:
      * This will cache the TURN server resolution each time we launch
      * Jami, or for each connectivityChange()
      */
-    void testTurn(IpAddr server);
+    void testTurn(IpAddr server, TurnTransportParams params, unsigned configId);
     std::unique_ptr<TurnTransport> testTurnV4_;
     std::unique_ptr<TurnTransport> testTurnV6_;
+    unsigned testIdV4_ {0};
+    unsigned testIdV6_ {0};
 
     // Used to detect if a TURN server is down.
     void refreshTurnDelay(bool scheduleNext);
@@ -90,7 +93,7 @@ private:
     std::unique_ptr<IpAddr> cacheTurnV4_ {};
     std::unique_ptr<IpAddr> cacheTurnV6_ {};
 
-    void onConnected(bool ok, IpAddr server);
+    void onConnected(bool ok, IpAddr server, unsigned testId);
 
     // io
     std::shared_ptr<asio::io_context> io_context;

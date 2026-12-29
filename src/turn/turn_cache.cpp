@@ -74,18 +74,22 @@ TurnCache::getResolvedTurn(uint16_t family) const
 void
 TurnCache::reconfigure(const TurnTransportParams& params, bool enabled)
 {
-    params_ = params;
-    enabled_ = enabled;
     {
         std::lock_guard lk(cachedTurnMutex_);
+        params_ = params;
+        enabled_ = enabled;
+        ++configId_;
         // Force re-resolution
         isRefreshing_ = false;
         cacheTurnV4_.reset();
         cacheTurnV6_.reset();
         testTurnV4_.reset();
         testTurnV6_.reset();
+        ++testIdV4_;
+        ++testIdV6_;
     }
     std::lock_guard lock(shutdownMtx_);
+    turnRefreshDelay_ = std::chrono::seconds(10);
     if (refreshTimer_) {
         refreshTimer_->expires_at(std::chrono::steady_clock::now());
         refreshTimer_->async_wait(std::bind(&TurnCache::refresh, shared_from_this(), std::placeholders::_1));
@@ -102,13 +106,19 @@ TurnCache::refresh(const asio::error_code& ec)
     // Avoid multiple refresh
     if (isRefreshing_.exchange(true))
         return;
-    if (!enabled_) {
-        // In this case, we do not use any TURN server
+    TurnTransportParams params;
+    unsigned configId;
+    {
         std::lock_guard lk(cachedTurnMutex_);
-        cacheTurnV4_.reset();
-        cacheTurnV6_.reset();
-        isRefreshing_ = false;
-        return;
+        if (!enabled_) {
+            // In this case, we do not use any TURN server
+            cacheTurnV4_.reset();
+            cacheTurnV6_.reset();
+            isRefreshing_ = false;
+            return;
+        }
+        params = params_;
+        configId = configId_;
     }
 
     if (logger_)
@@ -117,12 +127,12 @@ TurnCache::refresh(const asio::error_code& ec)
     // This means that we directly get the correct value when launching the application on the
     // same network
     // No need to resolve, it's already a valid address
-    auto server = params_.domain;
+    auto server = params.domain;
     if (IpAddr::isValid(server, AF_INET)) {
-        testTurn(IpAddr(server, AF_INET));
+        testTurn(IpAddr(server, AF_INET), params, configId);
         return;
     } else if (IpAddr::isValid(server, AF_INET6)) {
-        testTurn(IpAddr(server, AF_INET6));
+        testTurn(IpAddr(server, AF_INET6), params, configId);
         return;
     }
     // Else cache resolution result
@@ -162,28 +172,32 @@ TurnCache::refresh(const asio::error_code& ec)
         testV6 = IpAddr(std::move(turnV6));
     }
     if (testV4)
-        testTurn(testV4);
+        testTurn(testV4, params, configId);
     if (testV6)
-        testTurn(testV6);
+        testTurn(testV6, params, configId);
 
-    refreshTurnDelay(!testV4 && !testV6);
+    std::lock_guard lk(cachedTurnMutex_);
+    if (configId == configId_)
+        refreshTurnDelay(!testV4 && !testV6);
 }
 
 void
-TurnCache::testTurn(IpAddr server)
+TurnCache::testTurn(IpAddr server, TurnTransportParams params, unsigned configId)
 {
-    TurnTransportParams params = params_;
     params.server = server;
     std::lock_guard lk(cachedTurnMutex_);
+    if (configId != configId_)
+        return;
     auto& turn = server.isIpv4() ? testTurnV4_ : testTurnV6_;
     turn.reset(); // Stop previous TURN
+    const auto testId = ++(server.isIpv4() ? testIdV4_ : testIdV6_);
     try {
-        turn = std::make_unique<TurnTransport>(params, [this, server](bool ok) {
+        turn = std::make_unique<TurnTransport>(params, [this, server, testId](bool ok) {
             // Stop server in an async job, because this callback can be called
             // immediately and cachedTurnMutex_ must not be locked.
-            asio::post(*io_context, [w = weak_from_this(), ok, server] {
+            asio::post(*io_context, [w = weak_from_this(), ok, server, testId] {
                 if (auto shared = w.lock()) {
-                    shared->onConnected(ok, server);
+                    shared->onConnected(ok, server, testId);
                 }
             });
         });
@@ -194,9 +208,12 @@ TurnCache::testTurn(IpAddr server)
 }
 
 void
-TurnCache::onConnected(bool ok, IpAddr server)
+TurnCache::onConnected(bool ok, IpAddr server, unsigned testId)
 {
     std::lock_guard lk(cachedTurnMutex_);
+    if (testId != (server.isIpv4() ? testIdV4_ : testIdV6_))
+        return;
+
     auto& cacheTurn = server.isIpv4() ? cacheTurnV4_ : cacheTurnV6_;
     if (!ok) {
         if (logger_)
