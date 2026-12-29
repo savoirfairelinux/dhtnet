@@ -779,13 +779,14 @@ UPnPContext::enforceAvailableMappingsLimits()
                            inProgressCount,
                            unavailableCount);
 
-        int minAvailableMappings = getMinAvailableMappings(type);
+        const auto& limits = getAvailableMappingLimits(type);
+        const int minAvailableMappings = limits.min;
         if (minAvailableMappings > availableCount) {
             provisionNewMappings(type, minAvailableMappings - availableCount);
             continue;
         }
 
-        int maxAvailableMappings = getMaxAvailableMappings(type);
+        const int maxAvailableMappings = limits.max;
         if (openCount > maxAvailableMappings) {
             deleteUnneededMappings(type, openCount - maxAvailableMappings);
         }
@@ -1063,7 +1064,7 @@ UPnPContext::_syncLocalMappingListWithIgd()
     // and the maximum number of available mappings we want to maintain.
     for (auto type : {PortType::TCP, PortType::UDP}) {
         std::size_t const typeIndex = static_cast<std::size_t>(type);
-        auto const maxAvailable = getMaxAvailableMappings(type);
+        auto const maxAvailable = getAvailableMappingLimits(type).max;
         importBudget[typeIndex] = (availableMappings[typeIndex] >= maxAvailable)
                                       ? 0
                                       : maxAvailable - availableMappings[typeIndex];
