@@ -18,6 +18,7 @@
 #include "fileutils.h"
 #include "turn_transport.h"
 
+#include <asio/post.hpp>
 #include <opendht/thread_pool.h>
 #include <opendht/logger.h>
 #include <fstream>
@@ -38,7 +39,6 @@ TurnCache::TurnCache(const std::string& accountId,
     , logger_(logger)
 {
     refreshTimer_ = std::make_unique<asio::steady_timer>(*io_context, std::chrono::steady_clock::now());
-    onConnectedTimer_ = std::make_unique<asio::steady_timer>(*io_context, std::chrono::steady_clock::now());
 }
 
 TurnCache::~TurnCache()
@@ -48,10 +48,6 @@ TurnCache::~TurnCache()
         if (refreshTimer_) {
             refreshTimer_->cancel();
             refreshTimer_.reset();
-        }
-        if (onConnectedTimer_) {
-            onConnectedTimer_->cancel();
-            onConnectedTimer_.reset();
         }
     }
     {
@@ -185,15 +181,11 @@ TurnCache::testTurn(IpAddr server)
         turn = std::make_unique<TurnTransport>(params, [this, server](bool ok) {
             // Stop server in an async job, because this callback can be called
             // immediately and cachedTurnMutex_ must not be locked.
-            std::lock_guard lock(shutdownMtx_);
-            if (onConnectedTimer_) {
-                onConnectedTimer_->expires_at(std::chrono::steady_clock::now());
-                onConnectedTimer_->async_wait([w = weak_from_this(), ok, server](const asio::error_code& ec) {
-                    if (auto shared = w.lock()) {
-                        shared->onConnected(ec, ok, server);
-                    }
-                });
-            }
+            asio::post(*io_context, [w = weak_from_this(), ok, server] {
+                if (auto shared = w.lock()) {
+                    shared->onConnected(ok, server);
+                }
+            });
         });
     } catch (const std::exception& e) {
         if (logger_)
@@ -202,11 +194,8 @@ TurnCache::testTurn(IpAddr server)
 }
 
 void
-TurnCache::onConnected(const asio::error_code& ec, bool ok, IpAddr server)
+TurnCache::onConnected(bool ok, IpAddr server)
 {
-    if (ec == asio::error::operation_aborted)
-        return;
-
     std::lock_guard lk(cachedTurnMutex_);
     auto& cacheTurn = server.isIpv4() ? cacheTurnV4_ : cacheTurnV6_;
     if (!ok) {
