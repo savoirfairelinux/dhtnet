@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "36799823_dc94b0a9",
+        "filename": "src/security/tls_session.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 1526,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-29T19:58:20Z",
+      "side": 1,
+      "message": "[warning] Line 1526: 🟡 Please add a regression test that sends DTLS application data, waits for the last pending flush to expire, and verifies the session can still receive data. This crash path currently has no targeted coverage and could otherwise regress unnoticed.",
+      "revId": "53e7c7c7b0a93d19998c7be287266e2c23092acc",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    }
+  ]
+}
