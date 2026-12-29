@@ -311,8 +311,8 @@ private:
 
     // Minimum and maximum limits on the number of available
     // mappings to keep in the list at any given time
-    unsigned minAvailableMappings_[2] {4, 8};
-    unsigned maxAvailableMappings_[2] {8, 12};
+    unsigned minAvailableMappings_[2] {4, 2};
+    unsigned maxAvailableMappings_[2] {8, 8};
     unsigned getMinAvailableMappings(PortType type)
     {
         unsigned index = (type == PortType::TCP) ? 0 : 1;
