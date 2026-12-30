@@ -1,0 +1,38 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "d309e707_90dcb865",
+        "filename": "tests/ice.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 102,
+      "author": {
+        "id": 6
+      },
+      "writtenOn": "2026-12-30T04:21:17Z",
+      "side": 1,
+      "message": "Minor: this does not make the suite fully local, since the TURN tests still require a public address from the DHT. Worth saying so in the commit message, or falling back to the local address when this variable is set.",
+      "revId": "366167afd76fc2ae345f92273147e285072e66de",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "23b31f54_c686f2e3",
+        "filename": "tests/ice.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 266,
+      "author": {
+        "id": 6
+      },
+      "writtenOn": "2026-12-30T04:21:17Z",
+      "side": 1,
+      "message": "This fails in both roles with the pinned pjproject (48a63353). With only active remote candidates, all the pairs on the relay side are pruned as local passive TCP, and PJNATH rejects the empty checklist.\n\nWith the pjproject from 37975, `startIce()` succeeds. Please rebase on it.",
+      "revId": "366167afd76fc2ae345f92273147e285072e66de",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    }
+  ]
+}
