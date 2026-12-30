@@ -15,6 +15,10 @@
  *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 #include <cppunit/extensions/HelperMacros.h>
+#include <asio/io_context.hpp>
+#include <asio/ip/tcp.hpp>
+#include <future>
+#include <thread>
 
 #include "ice_transport_factory.h"
 #include "test_runner.h"
@@ -39,17 +43,27 @@ public:
         CPPUNIT_ASSERT(ice->waitForInitialization(3s));
     }
 
+    void tearDown() override { ice.reset(); }
+
 private:
     std::shared_ptr<IceTransport> ice;
 
     void testCandidateExtensions();
     void testInvalidCandidates();
     void testRejectsEmptyOffer();
+    void testStartDuringIdlePoll();
+    void testRejectsOversizedOffer();
+    void testShutdownDuringIdlePoll();
+    void testDelayedNomination();
 
     CPPUNIT_TEST_SUITE(IceLocalTest);
     CPPUNIT_TEST(testCandidateExtensions);
     CPPUNIT_TEST(testInvalidCandidates);
     CPPUNIT_TEST(testRejectsEmptyOffer);
+    CPPUNIT_TEST(testStartDuringIdlePoll);
+    CPPUNIT_TEST(testRejectsOversizedOffer);
+    CPPUNIT_TEST(testShutdownDuringIdlePoll);
+    CPPUNIT_TEST(testDelayedNomination);
     CPPUNIT_TEST_SUITE_END();
 };
 
@@ -100,6 +114,80 @@ IceLocalTest::testRejectsEmptyOffer()
 {
     const SDP offer {"peer", ice->getLocalAttributes().pwd, {"H1 1 unknown 123 127.0.0.1 9999 typ host"}};
     CPPUNIT_ASSERT(not ice->startIce(offer));
+}
+
+static SDP
+offerWithLateListener(const IceTransport& ice, unsigned count, unsigned port)
+{
+    SDP sdp {"peer", ice.getLocalAttributes().pwd, {}};
+    for (unsigned i = 0; i + 1 < count; ++i) {
+        sdp.candidates.emplace_back("H2 1 TCP 122 127.0." + std::to_string(i / 256) + "."
+                                    + std::to_string(i % 256) + " 9 typ host tcptype active");
+    }
+    sdp.candidates.emplace_back("H1 1 TCP 123 127.0.0.1 " + std::to_string(port) + " typ host tcptype passive");
+    return sdp;
+}
+
+void
+IceLocalTest::testStartDuringIdlePoll()
+{
+    asio::io_context io;
+    asio::ip::tcp::acceptor peer(io, {asio::ip::address_v4::loopback(), 0});
+    bool connected = false;
+    peer.async_accept([&](const std::error_code& ec, asio::ip::tcp::socket) { connected = not ec; });
+    const auto sdp = offerWithLateListener(*ice, PJ_ICE_ST_MAX_CAND, peer.local_endpoint().port());
+
+    // Let the ICE thread enter its idle poll. Observe connect, not nomination.
+    std::this_thread::sleep_for(40ms);
+    CPPUNIT_ASSERT(ice->startIce(sdp));
+    io.run_for(350ms);
+    CPPUNIT_ASSERT(connected);
+}
+
+void
+IceLocalTest::testRejectsOversizedOffer()
+{
+    const auto sdp = offerWithLateListener(*ice, PJ_ICE_MAX_CAND + 1, 12345);
+    CPPUNIT_ASSERT(not ice->startIce(sdp));
+    CPPUNIT_ASSERT(not ice->isStarted());
+}
+
+void
+IceLocalTest::testShutdownDuringIdlePoll()
+{
+    std::this_thread::sleep_for(40ms);
+    const auto start = std::chrono::steady_clock::now();
+    ice.reset();
+    CPPUNIT_ASSERT(std::chrono::steady_clock::now() - start < 350ms);
+}
+
+void
+IceLocalTest::testDelayedNomination()
+{
+    std::promise<bool> done;
+    auto result = done.get_future();
+    IceTransportOptions options;
+    options.factory = std::make_shared<IceTransportFactory>();
+    options.tcpEnable = true;
+    options.master = false;
+    options.onNegoDone = [&](bool ok) {
+        done.set_value(ok);
+    };
+    auto controlled = options.factory->createTransport("controlled");
+    controlled->initIceInstance(options);
+    CPPUNIT_ASSERT(controlled->waitForInitialization(3s));
+
+    const auto offer = [](const IceTransport& transport) {
+        auto attrs = transport.getLocalAttributes();
+        return SDP {attrs.ufrag, attrs.pwd, transport.getLocalCandidates(1)};
+    };
+    auto answer = offer(*controlled);
+    CPPUNIT_ASSERT(controlled->startIce(offer(*ice)));
+    // Simulate delayed SDP delivery after the controlled peer has started checking.
+    CPPUNIT_ASSERT(result.wait_for(11500ms) == std::future_status::timeout);
+    CPPUNIT_ASSERT(ice->startIce(answer));
+    CPPUNIT_ASSERT(result.wait_for(3s) == std::future_status::ready);
+    CPPUNIT_ASSERT(result.get());
 }
 
 } // namespace test
