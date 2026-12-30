@@ -1,0 +1,38 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "fd0c3da7_6098e12b",
+        "filename": "tests/ice.cpp",
+        "patchSetId": 2
+      },
+      "lineNbr": 229,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-30T19:14:55Z",
+      "side": 1,
+      "message": "[warning] Line 229: 🟡 Setting a custom TURN endpoint unconditionally suppresses the public candidate, so a client behind NAT cannot use a custom server outside its LAN: the relay grants permission to private host addresses, but sees the client\u0027s public IP. Allow the public candidate to be retained for remote servers, or make local-only permissions a separate explicit option.",
+      "revId": "0fc1891565305c4e950d40941bf87b3b39ba0894",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "446a20d7_42d442dc",
+        "filename": "tests/ice.cpp",
+        "patchSetId": 2
+      },
+      "lineNbr": 283,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-30T19:14:55Z",
+      "side": 1,
+      "message": "[warning] Line 283: 🟡 `send()` waits without a timeout for a pending TCP completion, so a regression in the relay send path can hang this test before its five-second receive timeout is reached. Run the transfer with a bounded cancellation mechanism or give the test an explicit process-level timeout.",
+      "revId": "0fc1891565305c4e950d40941bf87b3b39ba0894",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    }
+  ]
+}
