@@ -1,0 +1,72 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "981ad211_20cab8bf",
+        "filename": "src/upnp/protocol/pupnp/pupnp.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 1507,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-30T21:21:47Z",
+      "side": 1,
+      "message": "[error] Line 1507: 🔴 A slow listing request can still be inside `UpnpSendAction` when shutdown\u0027s five-second protocol flush times out; shutdown then calls `PUPnP::terminate()` and tears down libupnp concurrently with this call. The timed-out flush callback also captures a stack `promise` by reference and can run after it is destroyed. Coordinate in-flight listing calls with teardown and give the flush callback safe lifetime/cancellation handling.",
+      "revId": "43ce6a8c326534aa8027f87f8b415324a9beb25b",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "83bfbce6_a77d4ece",
+        "filename": "src/upnp/protocol/pupnp/pupnp.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 1526,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-30T21:21:47Z",
+      "side": 1,
+      "message": "[error] Line 1526: 🔴 Error 718 means ConflictInMappingEntry, not end-of-table; a router returning it for this action has not established that later entries are absent. Treat it as an incomplete/error result rather than setting `complete`, or existing mappings beyond that index can be marked FAILED.",
+      "revId": "43ce6a8c326534aa8027f87f8b415324a9beb25b",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "97731506_5bdccd1f",
+        "filename": "src/upnp/upnp_context.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 1060,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-30T21:21:47Z",
+      "side": 1,
+      "message": "[error] Line 1060: 🔴 Clearing `mappingSync_` before reconciling opens a race with callers of `reserveMapping()`: another thread can remove an available mapping after this reset, so `requestRemoveMapping()` cannot record the removal, and the stale listing can then reimport that mapping as OPEN. Keep the sync registered through reconciliation and synchronize removal tracking with the reconciliation itself.",
+      "revId": "43ce6a8c326534aa8027f87f8b415324a9beb25b",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "d02e750f_ca1edfd6",
+        "filename": "src/upnp/upnp_context.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 1067,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-30T21:21:47Z",
+      "side": 1,
+      "message": "[error] Line 1067: 🔴 Local removals are not the only way indices can shift: another device can delete or let a mapping expire while this multi-request scan is running. An existing mapping can then be skipped even though the IGD eventually returns end-of-list, and the code marks that live mapping FAILED. Verify missing mappings individually or otherwise establish a stable snapshot before treating absence as proof.",
+      "revId": "43ce6a8c326534aa8027f87f8b415324a9beb25b",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    }
+  ]
+}
