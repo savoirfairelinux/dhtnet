@@ -15,6 +15,8 @@
  *  along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 #include "pupnp.h"
+
+#include <cstdint>
 #include "string_utils.h"
 
 #include <opendht/http.h>
@@ -71,6 +73,21 @@ struct IXML_DocumentDestructor
     void operator()(IXML_Document* p) const { ixmlDocument_free(p); }
 };
 using XMLDocument = std::unique_ptr<IXML_Document, IXML_DocumentDestructor>;
+
+// libupnp may deliver queued callbacks after unregistering. Cookies are opaque
+// registration IDs, not object pointers, so a stale callback cannot access an
+// old object or a subsequent registration of the same object.
+static std::mutex clientCookiesMutex;
+static std::uintptr_t nextClientCookie {0};
+static std::map<void*, std::weak_ptr<PUPnP>> clientCookies;
+
+static std::shared_ptr<PUPnP>
+getClientForCookie(void* cookie)
+{
+    std::lock_guard lock(clientCookiesMutex);
+    auto it = clientCookies.find(cookie);
+    return it == clientCookies.end() ? nullptr : it->second.lock();
+}
 
 // Helper functions for xml parsing.
 static std::string_view
@@ -258,14 +275,26 @@ PUPnP::registerClient()
 {
     assert(not clientRegistered_);
 
+    std::unique_lock libLock(upnpLibMutex_);
+    void* cookie;
+    {
+        std::lock_guard lock(clientCookiesMutex);
+        cookie = reinterpret_cast<void*>(++nextClientCookie);
+        clientCookies.emplace(cookie, weak());
+    }
     // Register UPnP control point.
-    int upnp_err = UpnpRegisterClient(ctrlPtCallback, this, &ctrlptHandle_);
+    int upnp_err = UpnpRegisterClient(ctrlPtCallback, cookie, &ctrlptHandle_);
     if (upnp_err != UPNP_E_SUCCESS) {
+        {
+            std::lock_guard lock(clientCookiesMutex);
+            clientCookies.erase(cookie);
+        }
         if (logger_)
             logger_->error("PUPnP: Unable to register client: {}", UpnpGetErrorMessage(upnp_err));
     } else {
         if (logger_)
             logger_->debug("PUPnP: Successfully registered client");
+        clientCookie_ = cookie;
         clientRegistered_ = true;
     }
 }
@@ -273,6 +302,10 @@ PUPnP::registerClient()
 void
 PUPnP::unregisterClient()
 {
+    {
+        std::lock_guard lock(clientCookiesMutex);
+        clientCookies.erase(clientCookie_.exchange(nullptr));
+    }
     int upnp_err = UpnpUnRegisterClient(ctrlptHandle_);
     if (upnp_err != UPNP_E_SUCCESS) {
         if (logger_)
@@ -358,15 +391,14 @@ PUPnP::searchForDeviceAsync(const char* deviceType)
     // If both IPv4 and IPv6 are enabled, then UpnpSearchAsync sends 3 distinct messages (2 for IPv6
     // and 1 for IPv4), resulting in a total of 3 * 2 * 100 = 600 ms spent waiting by default.
     // This is why we put the call to UpnpSearchAsync on its own thread.
-    dht::ThreadPool::io().run([w = weak_from_this(), deviceType] {
+    dht::ThreadPool::io().run([w = weak_from_this(), deviceType, cookie = clientCookie_.load()] {
         auto sthis = std::static_pointer_cast<PUPnP>(w.lock());
         if (!sthis)
             return;
         std::shared_lock lk(sthis->upnpLibMutex_);
-        if (!sthis->initialized_ || !sthis->clientRegistered_)
+        if (!cookie || sthis->clientCookie_ != cookie)
             return;
-
-        auto err = UpnpSearchAsync(sthis->ctrlptHandle_, SEARCH_TIMEOUT, deviceType, sthis.get());
+        auto err = UpnpSearchAsync(sthis->ctrlptHandle_, SEARCH_TIMEOUT, deviceType, cookie);
         if (err != UPNP_E_SUCCESS) {
             if (sthis->logger_)
                 sthis->logger_->warn("PUPnP: Send search for {} failed. Error {:d}: {}",
@@ -405,6 +437,7 @@ PUPnP::clearIgds(bool releaseResources)
     if (releaseResources) {
         deinitUpnpLib();
     } else if (clientRegistered_) {
+        std::unique_lock lock(upnpLibMutex_);
         unregisterClient();
     }
 
@@ -685,7 +718,11 @@ PUPnP::validateIgd(const std::string& location, IXML_Document* doc_container_ptr
                        igd_candidate->getPublicIp().toString());
 
     // Subscribe to IGD events.
-    int upnp_err = UpnpSubscribeAsync(ctrlptHandle_, eventSub.c_str(), UPNP_INFINITE, subEventCallback, this);
+    int upnp_err = UpnpSubscribeAsync(ctrlptHandle_,
+                                      eventSub.c_str(),
+                                      UPNP_INFINITE,
+                                      subEventCallback,
+                                      clientCookie_.load());
     if (upnp_err != UPNP_E_SUCCESS) {
         if (logger_)
             logger_->warn("PUPnP: Failed to send subscribe request to {}: error %i - {}",
@@ -877,25 +914,9 @@ PUPnP::eventTypeToString(Upnp_EventType eventType)
 int
 PUPnP::ctrlPtCallback(Upnp_EventType event_type, const void* event, void* user_data)
 {
-    auto pupnp = static_cast<PUPnP*>(user_data);
-
-    if (pupnp == nullptr) {
-        fmt::print(stderr, "PUPnP: Control point callback without PUPnP");
-        return UPNP_E_SUCCESS;
-    }
-
-    auto upnpThis = pupnp->weak().lock();
-    if (not upnpThis) {
-        fmt::print(stderr, "PUPnP: Control point callback without PUPnP");
-        return UPNP_E_SUCCESS;
-    }
-
-    // Ignore if already unregistered.
-    if (not upnpThis->clientRegistered_)
-        return UPNP_E_SUCCESS;
-
-    // Process the callback.
-    return upnpThis->handleCtrlPtUPnPEvents(event_type, event);
+    if (auto pupnp = getClientForCookie(user_data); pupnp && pupnp->clientCookie_ == user_data)
+        return pupnp->handleCtrlPtUPnPEvents(event_type, event, user_data);
+    return UPNP_E_SUCCESS;
 }
 
 PUPnP::CtrlAction
@@ -962,15 +983,15 @@ PUPnP::processDiscoverySearchResult(const std::string& cpDeviceId,
 
     // Run a separate thread to prevent blocking this thread
     // if the IGD HTTP server is not responsive.
-    ongoingOpsThreadPool_.run([w = weak(), url = igdLocationUrl] {
-        if (auto upnpThis = w.lock()) {
-            upnpThis->downLoadIgdDescription(url);
+    ongoingOpsThreadPool_.run([w = weak(), url = igdLocationUrl, cookie = clientCookie_.load()] {
+        if (auto upnpThis = w.lock(); upnpThis && cookie && upnpThis->clientCookie_ == cookie) {
+            upnpThis->downLoadIgdDescription(url, cookie);
         }
     });
 }
 
 void
-PUPnP::downLoadIgdDescription(const std::string& locationUrl)
+PUPnP::downLoadIgdDescription(const std::string& locationUrl, void* cookie)
 {
     if (logger_)
         logger_->debug("PUPnP: downLoadIgdDescription {}", locationUrl);
@@ -982,6 +1003,7 @@ PUPnP::downLoadIgdDescription(const std::string& locationUrl)
     }
     IXML_Document* doc_container_ptr = nullptr;
     int upnp_err = UpnpDownloadXmlDoc(locationUrl.c_str(), &doc_container_ptr);
+    XMLDocument document(doc_container_ptr);
 
     std::lock_guard lk(ongoingOpsMtx_);
     // Attempting to use libupnp functions after UpnpFinish has been called (which may
@@ -998,9 +1020,9 @@ PUPnP::downLoadIgdDescription(const std::string& locationUrl)
     } else {
         if (logger_)
             logger_->debug("PUPnP: Succeeded to download device XML document from {}", locationUrl);
-        asio::post(*ioContext, [w = weak(), url = locationUrl, doc_container_ptr] {
-            if (auto upnpThis = w.lock()) {
-                upnpThis->validateIgd(url, doc_container_ptr);
+        asio::post(*ioContext, [w = weak(), url = locationUrl, document = std::move(document), cookie]() mutable {
+            if (auto upnpThis = w.lock(); upnpThis && upnpThis->clientCookie_ == cookie) {
+                upnpThis->validateIgd(url, document.release());
             }
         });
     }
@@ -1053,7 +1075,11 @@ PUPnP::processDiscoverySubscriptionExpired(Upnp_EventType event_type, const std:
                                        PUPnP::eventTypeToString(event_type),
                                        igd->getUID(),
                                        igd->toString());
-                    UpnpSubscribeAsync(ctrlptHandle_, eventSubUrl.c_str(), UPNP_INFINITE, subEventCallback, this);
+                    UpnpSubscribeAsync(ctrlptHandle_,
+                                       eventSubUrl.c_str(),
+                                       UPNP_INFINITE,
+                                       subEventCallback,
+                                       clientCookie_.load());
                     matchedIgd = igd;
                     break;
                 }
@@ -1066,7 +1092,7 @@ PUPnP::processDiscoverySubscriptionExpired(Upnp_EventType event_type, const std:
 }
 
 int
-PUPnP::handleCtrlPtUPnPEvents(Upnp_EventType event_type, const void* event)
+PUPnP::handleCtrlPtUPnPEvents(Upnp_EventType event_type, const void* event, void* cookie)
 {
     switch (event_type) {
     // "ALIVE" events are processed as "SEARCH RESULT". It might be usefull
@@ -1089,10 +1115,11 @@ PUPnP::handleCtrlPtUPnPEvents(Upnp_EventType event_type, const void* event)
         IpAddr dstAddr(*(const pj_sockaddr*) (UpnpDiscovery_get_DestAddr(d_event)));
         asio::post(*ioContext,
                    [w = weak(),
+                    cookie,
                     deviceId = std::move(deviceId),
                     location = std::move(location),
                     dstAddr = std::move(dstAddr)] {
-                       if (auto upnpThis = w.lock()) {
+                       if (auto upnpThis = w.lock(); upnpThis && upnpThis->clientCookie_ == cookie) {
                            upnpThis->processDiscoverySearchResult(deviceId, location, dstAddr);
                        }
                    });
@@ -1104,8 +1131,8 @@ PUPnP::handleCtrlPtUPnPEvents(Upnp_EventType event_type, const void* event)
         std::string deviceId(UpnpDiscovery_get_DeviceID_cstr(d_event));
 
         // Process the response on the main thread.
-        asio::post(*ioContext, [w = weak(), deviceId = std::move(deviceId)] {
-            if (auto upnpThis = w.lock()) {
+        asio::post(*ioContext, [w = weak(), cookie, deviceId = std::move(deviceId)] {
+            if (auto upnpThis = w.lock(); upnpThis && upnpThis->clientCookie_ == cookie) {
                 upnpThis->processDiscoveryAdvertisementByebye(deviceId);
             }
         });
@@ -1136,8 +1163,8 @@ PUPnP::handleCtrlPtUPnPEvents(Upnp_EventType event_type, const void* event)
         std::string publisherUrl(UpnpEventSubscribe_get_PublisherUrl_cstr(es_event));
 
         // Process the response on the main thread.
-        asio::post(*ioContext, [w = weak(), event_type, publisherUrl = std::move(publisherUrl)] {
-            if (auto upnpThis = w.lock()) {
+        asio::post(*ioContext, [w = weak(), cookie, event_type, publisherUrl = std::move(publisherUrl)] {
+            if (auto upnpThis = w.lock(); upnpThis && upnpThis->clientCookie_ == cookie) {
                 upnpThis->processDiscoverySubscriptionExpired(event_type, publisherUrl);
             }
         });
@@ -1198,9 +1225,9 @@ PUPnP::handleCtrlPtUPnPEvents(Upnp_EventType event_type, const void* event)
 int
 PUPnP::subEventCallback(Upnp_EventType event_type, const void* event, void* user_data)
 {
-    if (auto pupnp = static_cast<PUPnP*>(user_data))
+    if (auto pupnp = getClientForCookie(user_data); pupnp && pupnp->clientCookie_ == user_data)
         return pupnp->handleSubscriptionUPnPEvent(event_type, event);
-    return 0;
+    return UPNP_E_SUCCESS;
 }
 
 int

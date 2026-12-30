@@ -170,7 +170,7 @@ private:
     void incrementErrorsCounter(const std::shared_ptr<IGD>& igd);
 
     // Download XML document.
-    void downLoadIgdDescription(const std::string& url);
+    void downLoadIgdDescription(const std::string& url, void* cookie);
 
     // Validate IGD from the xml document received from the router.
     bool validateIgd(const std::string& location, IXML_Document* doc_container_ptr);
@@ -191,7 +191,7 @@ private:
     void processDiscoverySubscriptionExpired(Upnp_EventType event_type, const std::string& eventSubUrl);
 
     // Callback event handler function for the UPnP client (control point).
-    int handleCtrlPtUPnPEvents(Upnp_EventType event_type, const void* event);
+    int handleCtrlPtUPnPEvents(Upnp_EventType event_type, const void* event, void* cookie);
 
     // Subscription event callback.
     static int subEventCallback(Upnp_EventType event_type, const void* event, void* user_data);
@@ -238,6 +238,7 @@ private:
 
     // Control point handle.
     UpnpClient_Handle ctrlptHandle_ {-1};
+    std::atomic<void*> clientCookie_ {nullptr};
 
     // Observer to report the results.
     UpnpMappingObserver* observer_ {nullptr};
