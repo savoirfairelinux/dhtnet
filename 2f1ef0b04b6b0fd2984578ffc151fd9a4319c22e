@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "46745c14_7c3a33bd",
+        "filename": "src/upnp/upnp_context.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 177,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-30T21:27:59Z",
+      "side": 1,
+      "message": "[warning] Line 177: 🟡 This turns the 30-second shutdown limit into an unbounded wait: if a protocol queue is stalled or a router call never completes, every caller remains blocked here indefinitely. Please keep draining observer callbacks safely while providing a bounded/cancellable shutdown path, so a slow or failed router cannot hang application teardown.",
+      "revId": "2f1ef0b04b6b0fd2984578ffc151fd9a4319c22e",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    }
+  ]
+}
