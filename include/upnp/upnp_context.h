@@ -92,7 +92,7 @@ public:
                                                              std::unique_ptr<std::thread>& ioContextRunner,
                                                              const std::shared_ptr<dht::log::Logger>& logger);
 
-    // Terminate the instance.
+    // Terminate after pending protocol operations finish. Call outside the running state context.
     void shutdown();
 
     // Set the known public address
@@ -370,7 +370,6 @@ private:
 
     // Shutdown synchronization
     bool shutdownComplete_ {false};
-    bool shutdownTimedOut_ {false};
 
     // IGD Discovery synchronization. This boolean indicates if the IGD discovery is in progress.
     bool igdDiscoveryInProgress_ {true};

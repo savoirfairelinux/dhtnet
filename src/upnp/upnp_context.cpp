@@ -116,44 +116,28 @@ UPnPContext::shutdown(std::condition_variable& cv)
 
     stopUpnp(true);
 
-#if HAVE_LIBUPNP
-    std::promise<void> ioFlushed;
-    asio::post(*upnpCtx, [&ioFlushed] { ioFlushed.set_value(); });
-#endif
-#if HAVE_LIBNATPMP
-    std::promise<void> natPmpFlushed;
-    asio::post(*natPmpCtx, [&natPmpFlushed] { natPmpFlushed.set_value(); });
-#endif
+    // Terminate on each protocol queue, after its pending mapping removals.
+    // Finishing libupnp on the state thread could interrupt those removals.
+    std::vector<std::future<void>> terminations;
+    for (auto const& [type, proto] : protocolList_) {
+        std::packaged_task<void()> terminate([proto] { proto->terminate(); });
+        terminations.emplace_back(terminate.get_future());
+        asio::dispatch(protocolContext(type), [terminate = std::move(terminate)]() mutable { terminate(); });
+    }
+    for (auto& termination : terminations)
+        termination.get();
 
-#if HAVE_LIBUPNP
-    if (ioFlushed.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::timeout) {
-        if (logger_)
-            logger_->warn("Timed out waiting for pending UPnP operations to complete");
-    }
-#endif
-#if HAVE_LIBNATPMP
-    if (natPmpFlushed.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::timeout) {
-        if (logger_)
-            logger_->warn("Timed out waiting for pending NAT-PMP operations to complete");
-    }
-#endif
-
-    for (auto const& [_, proto] : protocolList_) {
-        proto->terminate();
-    }
-
-    std::lock_guard lock(mappingMutex_);
-    mappingList_->clear();
-    controllerList_.clear();
-    protocolList_.clear();
-    shutdownComplete_ = true;
-    if (shutdownTimedOut_) {
-        // If we timed out in shutdown(), then calling notify_one is not necessary,
-        // and doing so anyway can cause bugs, see:
-        // https://git.jami.net/savoirfairelinux/dhtnet/-/issues/28
-        return;
-    }
-    cv.notify_one();
+    // Drain observer notifications posted by the protocols before allowing
+    // the caller to destroy this context.
+    asio::post(*stateCtx, [this, &cv] {
+        std::lock_guard lock(mappingMutex_);
+        for (auto& mappings : mappingList_)
+            mappings.clear();
+        controllerList_.clear();
+        protocolList_.clear();
+        shutdownComplete_ = true;
+        cv.notify_one();
+    });
 }
 
 void
@@ -176,26 +160,23 @@ UPnPContext::shutdownIoContext(const std::shared_ptr<asio::io_context>& context,
 void
 UPnPContext::shutdown()
 {
-    std::unique_lock lk(mappingMutex_);
+    if (stateCtx->get_executor().running_in_this_thread())
+        throw std::logic_error("UPnPContext::shutdown must be called outside the state context");
     std::condition_variable cv;
-
-    asio::post(*stateCtx, [&, this] { shutdown(cv); });
-
-    if (logger_)
-        logger_->debug("Waiting for shutdown…");
-
-    if (cv.wait_for(lk, std::chrono::seconds(30), [this] { return shutdownComplete_; })) {
-        if (logger_)
-            logger_->debug("Shutdown completed");
-    } else {
-        if (logger_)
-            logger_->error("Shutdown timed-out");
-        shutdownTimedOut_ = true;
+    {
+        std::unique_lock lk(mappingMutex_);
+        if (shutdownComplete_)
+            return;
+        asio::post(*stateCtx, [&, this] { shutdown(cv); });
+        auto isComplete = [this] {
+            return shutdownComplete_;
+        };
+        if (!cv.wait_for(lk, std::chrono::seconds(30), isComplete)) {
+            if (logger_)
+                logger_->warn("Still waiting for UPnP operations to finish during shutdown");
+            cv.wait(lk, isComplete);
+        }
     }
-    // NOTE: It's important to unlock mappingMutex_ here, otherwise we get a
-    // deadlock when the call to cv.wait_for() above times out before we return
-    // from proto->terminate() in shutdown(cv).
-    lk.unlock();
 
 #if HAVE_LIBUPNP
     shutdownIoContext(upnpCtx, upnpContextRunner_, "PUPnP");
@@ -268,6 +249,7 @@ UPnPContext::stopUpnp(bool shuttingDown)
         logger_->debug("Stopping UPnP context");
 
     connectivityChangedTimer_.cancel();
+    igdDiscoveryTimer_.cancel();
     mappingRenewalTimer_.cancel();
     renewalSchedulingTimer_.cancel();
     syncTimer_.cancel();

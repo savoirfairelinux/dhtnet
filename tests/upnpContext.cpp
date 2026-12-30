@@ -43,6 +43,10 @@ struct UPnPContextTestAccess
         return std::exchange(ctx.protocolList_, ProtocolList {{protocol->getProtocol(), protocol}});
     }
     static void sync(UPnPContext& ctx) { ctx.startMappingSync(); }
+    static bool onProtocolContext(UPnPContext& ctx)
+    {
+        return ctx.protocolContext(NatProtocolType::PUPNP).get_executor().running_in_this_thread();
+    }
     static Mapping openMapping(uint16_t port, const std::shared_ptr<IGD>& igd, PortType type = PortType::TCP)
     {
         Mapping map(type, port, port);
@@ -100,12 +104,17 @@ public:
     void requestMappingRemove(const Mapping& map) override { removed.emplace_back(map.getMapKey()); }
     void setObserver(UpnpMappingObserver* obs) override { observer = obs; }
     const IpAddr getHostAddress() const override { return IpAddr("192.0.2.2"); }
-    void terminate() override {}
+    void terminate() override
+    {
+        if (onTerminate)
+            onTerminate();
+    }
 
     std::shared_ptr<IGD> igd = std::make_shared<FakeIgd>();
     UpnpMappingObserver* observer {nullptr};
     std::vector<MappingsListCallback> listRequests;
     std::vector<Mapping::key_t> removed;
+    std::function<void()> onTerminate;
     int added {0};
     bool deferAdds {false};
 };
@@ -344,9 +353,14 @@ void
 UPnPContextTest::testShutdownDuringListing()
 {
     discoverIgd();
+    bool terminatedOnProtocol = false;
+    protocol->onTerminate = [&] {
+        terminatedOnProtocol = UPnPContextTestAccess::onProtocolContext(*context);
+    };
     auto start = std::chrono::steady_clock::now();
     context->shutdown();
     CPPUNIT_ASSERT(std::chrono::steady_clock::now() - start < 5s);
+    CPPUNIT_ASSERT(terminatedOnProtocol);
     context.reset();
     // The result arrives after the context was destroyed and must be ignored.
     completeListing({10001}, true);
