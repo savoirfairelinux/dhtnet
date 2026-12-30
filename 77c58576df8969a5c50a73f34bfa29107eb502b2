@@ -3,6 +3,23 @@
     {
       "unresolved": true,
       "key": {
+        "uuid": "164a93af_bd9d5cde",
+        "filename": "src/ice_transport.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 473,
+      "author": {
+        "id": 6
+      },
+      "writtenOn": "2026-12-30T04:21:17Z",
+      "side": 1,
+      "message": "This has no effect with the pjproject pinned by this stack (48a63353). When the checklist contains an active TCP candidate, PJNATH starts the 10 s `agent_passive_timeout` first and fails the session when it expires, so `controlled_agent_want_nom_timeout` is never used.\n\n`testDelayedNomination` fails here for that reason: negotiation fails after about 10 s, before the 11.5 s wait ends (macOS, 3/3 instrumented runs at the tip of the stack).\n\npjproject 9f2a141fd (\"pjnath: wait for passive ICE-TCP checks\") reworks this logic, and the test passes with the pjproject from 37975. Please rebase on it and mention the dependency in the commit message.",
+      "revId": "77c58576df8969a5c50a73f34bfa29107eb502b2",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    },
+    {
+      "unresolved": true,
+      "key": {
         "uuid": "688bdebd_df755b07",
         "filename": "src/ice_transport.cpp",
         "patchSetId": 1
@@ -14,6 +31,41 @@
       "writtenOn": "2026-12-15T19:12:15Z",
       "side": 1,
       "message": "[warning] Line 589: 🟡 When `PJ_IOQUEUE_MAX_HANDLES` is 64 (the common default), this expression still creates a 64-handle queue, while the TCP wake reader now consumes one handle. That reduces the capacity available to ICE sockets from 64 to 63 and can make registration fail for transports that reach the previous limit. Please reserve a handle without reducing the existing ICE capacity where the platform allows it, or otherwise explicitly handle the reduced-capacity case.",
+      "revId": "77c58576df8969a5c50a73f34bfa29107eb502b2",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "faef1ed8_3042478a",
+        "filename": "src/ice_transport.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 589,
+      "author": {
+        "id": 6
+      },
+      "writtenOn": "2026-12-30T04:21:17Z",
+      "side": 1,
+      "message": "Correct that this leaves 63 handles for ICE where `PJ_IOQUEUE_MAX_HANDLES` is 64. I consider that negligible: 64 was already an arbitrary cap, and where the platform limit is higher the extra handle is reserved. No change needed.",
+      "parentUuid": "688bdebd_df755b07",
+      "revId": "77c58576df8969a5c50a73f34bfa29107eb502b2",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "9245da32_56df9744",
+        "filename": "src/ice_transport.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 1552,
+      "author": {
+        "id": 6
+      },
+      "writtenOn": "2026-12-30T04:21:17Z",
+      "side": 1,
+      "message": "This routes native SDP offers through the overload that trims the candidate list, so a late passive listener can be dropped. The updated `testStartDuringIdlePoll` from 37703 fails on this patch set (`startIce()` returns false).\n\n37703 fixes it, but please squash that change into this one so the regression never lands and the history stays bisectable.",
       "revId": "77c58576df8969a5c50a73f34bfa29107eb502b2",
       "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
     }
