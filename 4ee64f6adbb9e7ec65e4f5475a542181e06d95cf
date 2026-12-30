@@ -1,0 +1,38 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "28d0b670_6ab9932c",
+        "filename": "src/upnp/protocol/pupnp/pupnp.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 307,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-30T21:25:40Z",
+      "side": 1,
+      "message": "[warning] Line 307: 🟡 If `UpnpUnRegisterClient` fails, the cookie is already erased but `clientRegistered_` remains true. A subsequent search skips registration and every search task rejects the null cookie, leaving discovery permanently disabled. Handle the failure as a consistent recoverable state, for example by forcing library teardown and a fresh registration.",
+      "revId": "4ee64f6adbb9e7ec65e4f5475a542181e06d95cf",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "500b24e5_71842a5f",
+        "filename": "src/upnp/protocol/pupnp/pupnp.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 1025,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-30T21:25:40Z",
+      "side": 1,
+      "message": "[error] Line 1025: 🔴 The cookie is checked only before entering `validateIgd`, which performs blocking SOAP calls. Shutdown waits only five seconds for this queue before calling `terminate()` on another thread, so the registration can be revoked while validation is in progress; validation can then subscribe using a retired handle and publish an IGD after shutdown. Carry the original cookie into validation and synchronize its libupnp calls and final publication with retirement; add a regression test that blocks validation across shutdown.",
+      "revId": "4ee64f6adbb9e7ec65e4f5475a542181e06d95cf",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    }
+  ]
+}
