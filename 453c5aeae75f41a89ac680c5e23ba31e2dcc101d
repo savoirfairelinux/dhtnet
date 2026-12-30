@@ -18,6 +18,24 @@
       "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "4d5ff41b_3f5f6a3c",
+        "filename": "src/ice_transport.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 1727,
+      "author": {
+        "id": 6
+      },
+      "writtenOn": "2026-12-30T04:21:16Z",
+      "side": 1,
+      "message": "I could not reproduce a crash: calling `startIce(SDP)` with only a rejected candidate on this patch set, with the pinned pjproject, did not crash over UDP or TCP.\n\nThe explicit empty-list guard also covers this overload from 37701 onward (through `startChecks()` in 37703), and it returns false there. No change needed in this patch.",
+      "parentUuid": "ab5aaf4b_c19cd2b6",
+      "revId": "453c5aeae75f41a89ac680c5e23ba31e2dcc101d",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "3d7c95d9_df16f3e6",
@@ -31,6 +49,24 @@
       "writtenOn": "2026-12-15T19:10:17Z",
       "side": 1,
       "message": "[error] Line 1734: 🔴 A related address may be an FQDN, but `pj_inet_pton` accepts only numeric literals. A valid UDP relay/srflx candidate with `raddr host.example` was previously accepted and is now discarded, potentially preventing connectivity. Resolve related addresses as for the candidate address, or retain the candidate when its informational related address cannot be resolved.",
+      "revId": "453c5aeae75f41a89ac680c5e23ba31e2dcc101d",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "f8639fb2_0e13e742",
+        "filename": "src/ice_transport.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 1734,
+      "author": {
+        "id": 6
+      },
+      "writtenOn": "2026-12-30T04:21:16Z",
+      "side": 1,
+      "message": "Agreed, confirmed with a probe: `typ relay raddr host.example rport 3500` over UDP is accepted on the base and rejected here.\n\nI would not resolve the name though. The related address is informational, and PJNATH does not use `rel_addr` for remote candidates. Suggest clearing `rel_addr` and keeping the candidate when `raddr` is not a numeric address.",
+      "parentUuid": "3d7c95d9_df16f3e6",
       "revId": "453c5aeae75f41a89ac680c5e23ba31e2dcc101d",
       "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
     }
