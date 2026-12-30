@@ -1,0 +1,2 @@
+# General rules
+- Commit eagerly
