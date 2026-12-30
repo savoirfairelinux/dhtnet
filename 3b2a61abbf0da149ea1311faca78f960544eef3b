@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "15c255be_c856fef7",
+        "filename": "include/upnp/upnp_context.h",
+        "patchSetId": 2
+      },
+      "lineNbr": 311,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-30T00:06:54Z",
+      "side": 1,
+      "message": "[error] Line 311: 🔴 This reorders the fields used by the public inline `setAvailableMappingsLimits` method. With `BUILD_SHARED_LIBS`, an existing client built against the old header writes the TCP maximum into what is now the UDP minimum, leaving the TCP maximum unchanged; the reverse direction also corrupts limits. Preserve the old member layout or explicitly bump the shared-library ABI/SONAME so existing clients cannot silently load the incompatible library.",
+      "revId": "3b2a61abbf0da149ea1311faca78f960544eef3b",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    }
+  ]
+}
