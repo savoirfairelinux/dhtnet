@@ -18,6 +18,24 @@
       "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
     },
     {
+      "unresolved": false,
+      "key": {
+        "uuid": "aee1707f_4fa87a6c",
+        "filename": "src/ice_transport.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 473,
+      "author": {
+        "id": 6
+      },
+      "writtenOn": "2026-12-30T19:11:14Z",
+      "side": 1,
+      "message": "Patch set 2 uses the merged pjproject 2.18 bump and depends on the timer-heap locking in 37976. The delayed nomination test passed with the exact pinned revision.",
+      "parentUuid": "164a93af_bd9d5cde",
+      "revId": "77c58576df8969a5c50a73f34bfa29107eb502b2",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    },
+    {
       "unresolved": true,
       "key": {
         "uuid": "688bdebd_df755b07",
@@ -66,6 +84,24 @@
       "writtenOn": "2026-12-30T04:21:17Z",
       "side": 1,
       "message": "This routes native SDP offers through the overload that trims the candidate list, so a late passive listener can be dropped. The updated `testStartDuringIdlePoll` from 37703 fails on this patch set (`startIce()` returns false).\n\n37703 fixes it, but please squash that change into this one so the regression never lands and the history stays bisectable.",
+      "revId": "77c58576df8969a5c50a73f34bfa29107eb502b2",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "74eb6384_7cfcc0b5",
+        "filename": "src/ice_transport.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 1552,
+      "author": {
+        "id": 6
+      },
+      "writtenOn": "2026-12-30T19:11:14Z",
+      "side": 1,
+      "message": "Folded 37703 into patch set 2. Native SDP bypasses compact candidate trimming and rejects offers beyond PJ_ICE_MAX_CAND. The local suite covers a late passive listener and rejection of an oversized offer with distinct candidates.",
+      "parentUuid": "9245da32_56df9744",
       "revId": "77c58576df8969a5c50a73f34bfa29107eb502b2",
       "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
     }
