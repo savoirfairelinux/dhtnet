@@ -46,6 +46,7 @@ extern "C" {
 #include <sstream>
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <cerrno>
 
 #include "pj/limits.h"
@@ -236,7 +237,7 @@ public:
     // Wait data on components
     mutable std::mutex sendDataMutex_ {};
     std::condition_variable waitDataCv_ = {};
-    pj_ssize_t lastSentLen_ {0};
+    std::optional<pj_ssize_t> lastSentLen_;
     bool destroying_ {false};
     onShutdownCb scb {};
 
@@ -1820,9 +1821,11 @@ IceTransport::send(unsigned compId, const unsigned char* buf, size_t len)
     if (status == PJ_EPENDING && isTCPEnabled()) {
         // Wait until the on_data_sent() callback gets called or the IceTransport gets destroyed.
         std::unique_lock dlk(pimpl_->sendDataMutex_);
-        pimpl_->waitDataCv_.wait(dlk, [&] { return pimpl_->lastSentLen_ != 0 or pimpl_->destroying_; });
-        pj_ssize_t sent = pimpl_->lastSentLen_;
-        pimpl_->lastSentLen_ = 0;
+        pimpl_->waitDataCv_.wait(dlk, [&] {
+            return pimpl_->lastSentLen_.has_value() or pimpl_->destroying_;
+        });
+        const auto sent = pimpl_->lastSentLen_.value_or(-PJ_ECANCELLED);
+        pimpl_->lastSentLen_.reset();
 
         // If an error occurred, PJSIP will set the 'sent' parameter of the on_data_sent()
         // callback equal to the negation of the error code.
@@ -1836,18 +1839,12 @@ IceTransport::send(unsigned compId, const unsigned char* buf, size_t len)
             return -1;
         }
 
-        // NOTE; because we are in TCP, the sent size will count the header (2
-        // bytes length).
-        if (sent != len + 2) {
-            // This should never happen. If no error occurred, then PJSIP only calls on_data_sent() for a
-            // given write operation if all the data has been written (see ioqueue_dispatch_write_event).
-            // Getting an incorrect number of bytes here most likely means that we got the callback for a
-            // different operation than the one we were waiting for, thus indicating a bug either in DHTNet
-            // or in PJSIP itself.
+        // PJPROJECT reports payload bytes, excluding the RFC 4571 header.
+        if (static_cast<size_t>(sent) != len) {
             if (pimpl_->logger_)
                 pimpl_->logger_->error("[ice:{}] Incorrect number of bytes sent (expected: {}, actual: {})",
                                        fmt::ptr(pimpl_),
-                                       len + 2,
+                                       len,
                                        sent);
             errno = EINVAL;
             return -1;

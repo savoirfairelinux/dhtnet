@@ -171,6 +171,7 @@ public:
     ssize_t recv(unsigned comp_id, unsigned char* buf, size_t len, std::error_code& ec);
     ssize_t recvfrom(unsigned comp_id, char* buf, size_t len, std::error_code& ec);
 
+    // TCP sends wait for completion. Returns the payload byte count or -1 with errno set.
     ssize_t send(unsigned comp_id, const unsigned char* buf, size_t len);
 
     bool waitForInitialization(std::chrono::milliseconds timeout);
