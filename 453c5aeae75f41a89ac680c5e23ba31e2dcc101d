@@ -69,6 +69,24 @@
       "parentUuid": "3d7c95d9_df16f3e6",
       "revId": "453c5aeae75f41a89ac680c5e23ba31e2dcc101d",
       "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "587d9001_787d0bbe",
+        "filename": "src/ice_transport.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 1734,
+      "author": {
+        "id": 6
+      },
+      "writtenOn": "2026-12-30T19:11:14Z",
+      "side": 1,
+      "message": "Fixed in patch set 2: keep the candidate and leave rel_addr unset without a DNS lookup. Added coverage for a hostname in raddr.",
+      "parentUuid": "f8639fb2_0e13e742",
+      "revId": "453c5aeae75f41a89ac680c5e23ba31e2dcc101d",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
     }
   ]
 }
