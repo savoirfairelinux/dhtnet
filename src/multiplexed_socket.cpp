@@ -205,6 +205,7 @@ public:
 
     // Beacon
     void sendBeacon(const std::chrono::milliseconds& timeout);
+    void waitBeaconResponse(std::chrono::milliseconds timeout, uint64_t rxBytes);
     void handleBeaconRequest();
     void handleBeaconResponse();
     std::atomic_int beaconCounter_ {0};
@@ -365,20 +366,36 @@ MultiplexedSocket::Impl::sendBeacon(const std::chrono::milliseconds& timeout)
     msgpack::sbuffer buffer(8);
     msgpack::packer<msgpack::sbuffer> pk(&buffer);
     pk.pack(BeaconMsg {true});
+    const uint64_t rxBytes = rxBytes_;
     if (!writeProtocolMessage(buffer))
         return;
+    waitBeaconResponse(timeout, rxBytes);
+}
+
+void
+MultiplexedSocket::Impl::waitBeaconResponse(std::chrono::milliseconds timeout, uint64_t rxBytes)
+{
     std::lock_guard lk(stateMutex);
+    if (isShutdown_)
+        return;
     beaconTimer_.expires_after(timeout);
-    beaconTimer_.async_wait([w = parent_.weak_from_this()](const asio::error_code& ec) {
+    beaconTimer_.async_wait([w = parent_.weak_from_this(), timeout, rxBytes](const asio::error_code& ec) {
         if (ec == asio::error::operation_aborted)
             return;
         if (auto shared = w.lock()) {
-            if (shared->pimpl_->beaconCounter_ != 0) {
-                if (shared->pimpl_->logger_)
-                    shared->pimpl_->logger_->error("[device {}] Beacon doesn't get any response. Stopping socket",
-                                                   shared->pimpl_->deviceId);
-                shared->pimpl_->shutdown(std::make_error_code(std::errc::timed_out));
+            auto& this_ = *shared->pimpl_;
+            if (this_.beaconCounter_ == 0)
+                return;
+            // The response is queued behind any other traffic, so it can be late on a busy socket.
+            // Receiving anything proves that the peer is alive: only give up on a silent one.
+            const uint64_t currentRxBytes = this_.rxBytes_;
+            if (currentRxBytes != rxBytes) {
+                this_.waitBeaconResponse(timeout, currentRxBytes);
+                return;
             }
+            if (this_.logger_)
+                this_.logger_->error("[device {}] Beacon doesn't get any response. Stopping socket", this_.deviceId);
+            this_.shutdown(std::make_error_code(std::errc::timed_out));
         }
     });
 }

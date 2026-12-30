@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <filesystem>
+#include <future>
 #include <iostream>
 
 using namespace std::literals::chrono_literals;
@@ -131,6 +132,7 @@ private:
     void testCannotSendBeacon();
     void testConnectivityChangeTriggerBeacon();
     void testOnNoBeaconTriggersShutdown();
+    void testLateBeaconOnBusySocket();
     void testShutdownWhileNegotiating();
     void testShutdownDestroyingManager();
     void testIgnoreUnexpectedPeerResponseWithoutWait();
@@ -199,6 +201,7 @@ private:
     CPPUNIT_TEST(testCannotSendBeacon);
     CPPUNIT_TEST(testConnectivityChangeTriggerBeacon);
     CPPUNIT_TEST(testOnNoBeaconTriggersShutdown);
+    CPPUNIT_TEST(testLateBeaconOnBusySocket);
     CPPUNIT_TEST(testShutdownWhileNegotiating);
     CPPUNIT_TEST(testShutdownDestroyingManager);
     CPPUNIT_TEST(testIgnoreUnexpectedPeerResponseWithoutWait);
@@ -2165,6 +2168,33 @@ ConnectionManagerTest::testOnNoBeaconTriggersShutdown()
     alice->connectionManager->connectivityChanged();
     std::unique_lock lk {mtx};
     CPPUNIT_ASSERT(cv.wait_for(lk, 10s, [&] { return isClosed; }));
+}
+
+void
+ConnectionManagerTest::testLateBeaconOnBusySocket()
+{
+    auto sockets = connectMultiplexedSockets("busy");
+    std::promise<std::error_code> closed;
+    auto closedFuture = closed.get_future();
+    sockets->localSocket->onShutdown([&](const std::error_code& ec) { closed.set_value(ec); });
+
+    // Never answer, as if the response was stuck behind the traffic
+    sockets->remoteSocket->answerToBeacon(false);
+    sockets->localSocket->sendBeacon(1s);
+
+    const std::vector<uint8_t> data(64, 0x42);
+    const auto busyUntil = std::chrono::steady_clock::now() + 3500ms;
+    while (std::chrono::steady_clock::now() < busyUntil) {
+        std::error_code ec;
+        sockets->remoteChannel->write(data.data(), data.size(), ec);
+        CPPUNIT_ASSERT(!ec);
+        CPPUNIT_ASSERT(sockets->localSocket->isRunning());
+        std::this_thread::sleep_for(20ms);
+    }
+
+    // Once the peer is silent, the socket must still be closed
+    CPPUNIT_ASSERT(closedFuture.wait_for(10s) == std::future_status::ready);
+    CPPUNIT_ASSERT(closedFuture.get() == std::errc::timed_out);
 }
 
 void

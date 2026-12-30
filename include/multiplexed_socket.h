@@ -134,8 +134,8 @@ public:
     std::vector<std::map<std::string, std::string>> getChannelList() const;
 
     /**
-     * Send a beacon on the socket and close if no response come
-     * @param timeout
+     * Send a beacon on the socket and close it if the peer stays silent
+     * @param timeout   Maximum time without receiving the response or any other data
      */
     void sendBeacon(const std::chrono::milliseconds& timeout = SEND_BEACON_TIMEOUT);
 
