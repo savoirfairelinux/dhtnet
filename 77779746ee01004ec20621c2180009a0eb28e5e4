@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "253ce461_3dc4626d",
+        "filename": "src/ice_transport.cpp",
+        "patchSetId": 2
+      },
+      "lineNbr": 928,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-30T00:04:30Z",
+      "side": 1,
+      "message": "[warning] Line 928: 🟡 The generated ICE password is copied into `local_pwd_` and emitted by the debug log below (`local_pwd_` at line 942). Since this is the ICE authentication secret, debug log sinks can expose credentials; omit the password from logs and retain only non-secret diagnostics such as the ufrag.",
+      "revId": "77779746ee01004ec20621c2180009a0eb28e5e4",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    }
+  ]
+}
