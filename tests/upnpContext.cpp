@@ -122,6 +122,8 @@ private:
     void testIncompleteListingKeepsOpenMappings();
     void testRemovedMappingIsNotReimported();
     void testTrimKeepsTrackOfInFlightAdd();
+    void testReleasedAddFailureAllowsRetry();
+    void testStopQueuesCleanupForInFlightAdds();
     void testShutdownDuringListing();
 
     CPPUNIT_TEST_SUITE(UPnPContextTest);
@@ -129,6 +131,8 @@ private:
     CPPUNIT_TEST(testIncompleteListingKeepsOpenMappings);
     CPPUNIT_TEST(testRemovedMappingIsNotReimported);
     CPPUNIT_TEST(testTrimKeepsTrackOfInFlightAdd);
+    CPPUNIT_TEST(testReleasedAddFailureAllowsRetry);
+    CPPUNIT_TEST(testStopQueuesCleanupForInFlightAdds);
     CPPUNIT_TEST(testShutdownDuringListing);
     CPPUNIT_TEST_SUITE_END();
 
@@ -165,11 +169,12 @@ private:
         run([] {});
     }
 
-    Mapping::sharedPtr_t reserve(uint16_t port)
+    Mapping::sharedPtr_t reserve(uint16_t port, bool autoUpdate = false)
     {
         Mapping::sharedPtr_t map;
         run([&] {
             Mapping requested(PortType::TCP, port, port);
+            requested.enableAutoUpdate(autoUpdate);
             map = context->reserveMapping(requested);
         });
         return map;
@@ -293,6 +298,45 @@ UPnPContextTest::testTrimKeepsTrackOfInFlightAdd()
         protocol->completeAdd(*inFlight);
         CPPUNIT_ASSERT_EQUAL(size_t(2), protocol->removed.size());
         CPPUNIT_ASSERT_EQUAL(inFlight->getMapKey(), protocol->removed.back());
+    });
+}
+
+void
+UPnPContextTest::testReleasedAddFailureAllowsRetry()
+{
+    discoverIgd();
+    completeListing({}, true);
+    run([&] { protocol->deferAdds = true; });
+    auto mapping = reserve(10001);
+    CPPUNIT_ASSERT(mapping);
+
+    run([&] {
+        context->releaseMapping(*mapping);
+        protocol->observer->onMappingRequestFailed(*mapping);
+        CPPUNIT_ASSERT(mapping->getState() == MappingState::FAILED);
+        CPPUNIT_ASSERT(protocol->removed.empty());
+        protocol->deferAdds = false;
+    });
+    auto retry = reserve(10001);
+    CPPUNIT_ASSERT(retry && retry->getState() == MappingState::OPEN);
+    CPPUNIT_ASSERT_EQUAL(2, protocol->added);
+}
+
+void
+UPnPContextTest::testStopQueuesCleanupForInFlightAdds()
+{
+    discoverIgd();
+    completeListing({}, true);
+    run([&] { protocol->deferAdds = true; });
+    auto mapping = reserve(10001, true);
+    CPPUNIT_ASSERT(mapping && mapping->getState() == MappingState::IN_PROGRESS);
+
+    run([&] {
+        context->unregisterController(this);
+        CPPUNIT_ASSERT_EQUAL(size_t(1), protocol->removed.size());
+        CPPUNIT_ASSERT_EQUAL(mapping->getMapKey(), protocol->removed.front());
+        protocol->completeAdd(*mapping);
+        CPPUNIT_ASSERT(mapping->getState() == MappingState::PENDING);
     });
 }
 

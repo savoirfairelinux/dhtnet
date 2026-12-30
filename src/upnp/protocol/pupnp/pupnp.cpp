@@ -41,6 +41,7 @@ constexpr static const char* UPNP_WANPPP_SERVICE_V2 = "urn:schemas-upnp-org:serv
 // Action identifiers.
 constexpr static const char* ACTION_ADD_PORT_MAPPING {"AddPortMapping"};
 constexpr static const char* ACTION_DELETE_PORT_MAPPING {"DeletePortMapping"};
+constexpr static const char* ACTION_GET_SPECIFIC_PORT_MAPPING_ENTRY {"GetSpecificPortMappingEntry"};
 constexpr static const char* ACTION_GET_GENERIC_PORT_MAPPING_ENTRY {"GetGenericPortMappingEntry"};
 constexpr static const char* ACTION_GET_STATUS_INFO {"GetStatusInfo"};
 constexpr static const char* ACTION_GET_EXTERNAL_IP_ADDRESS {"GetExternalIPAddress"};
@@ -1772,38 +1773,51 @@ PUPnP::actionDeletePortMapping(const Mapping& mapping)
     if (not igd or not igd->isValid())
         return false;
 
-    // Action and response pointers.
-    XMLDocument action(nullptr);
-    IXML_Document* action_container_ptr = nullptr;
-    XMLDocument response(nullptr);
+    auto mappingAction = [&](const char* name) {
+        IXML_Document* doc = nullptr;
+        auto service = igd->getServiceType().c_str();
+        UpnpAddToAction(&doc, name, service, "NewRemoteHost", "");
+        UpnpAddToAction(&doc, name, service, "NewExternalPort", mapping.getExternalPortStr().c_str());
+        UpnpAddToAction(&doc, name, service, "NewProtocol", mapping.getTypeStr());
+        return XMLDocument(doc);
+    };
+
+    // An add queued before stop may have failed or collided with a mapping we
+    // do not own. Check the router entry before deleting an unconfirmed add.
+    if (mapping.getState() == MappingState::IN_PROGRESS) {
+        auto query = mappingAction(ACTION_GET_SPECIFIC_PORT_MAPPING_ENTRY);
+        IXML_Document* doc = nullptr;
+        auto err = UpnpSendAction(ctrlptHandle_,
+                                  igd->getControlURL().c_str(),
+                                  igd->getServiceType().c_str(),
+                                  nullptr,
+                                  query.get(),
+                                  &doc);
+        XMLDocument result(doc);
+        if (err == NO_SUCH_ENTRY_IN_ARRAY
+            || (err == UPNP_E_SUCCESS && result
+                && to_int<int>(getFirstDocItem(result.get(), "errorCode"), 0) == NO_SUCH_ENTRY_IN_ARRAY))
+            return true;
+        if (err != UPNP_E_SUCCESS || !result || errorOnResponse(result.get(), logger_)) {
+            if (logger_)
+                logger_->warn("PUPnP: Could not verify ownership before removing {}: {}", mapping.toString(), err);
+            return false;
+        }
+        if (getFirstDocItem(result.get(), "NewInternalClient") != getHostAddress().toString()
+            || getFirstDocItem(result.get(), "NewInternalPort") != mapping.getInternalPortStr()
+            || getFirstDocItem(result.get(), "NewPortMappingDescription") != mapping.toString())
+            return true;
+    }
+
+    auto action = mappingAction(ACTION_DELETE_PORT_MAPPING);
     IXML_Document* response_container_ptr = nullptr;
-
-    // Set action sequence.
-    UpnpAddToAction(&action_container_ptr,
-                    ACTION_DELETE_PORT_MAPPING,
-                    igd->getServiceType().c_str(),
-                    "NewRemoteHost",
-                    "");
-    UpnpAddToAction(&action_container_ptr,
-                    ACTION_DELETE_PORT_MAPPING,
-                    igd->getServiceType().c_str(),
-                    "NewExternalPort",
-                    mapping.getExternalPortStr().c_str());
-    UpnpAddToAction(&action_container_ptr,
-                    ACTION_DELETE_PORT_MAPPING,
-                    igd->getServiceType().c_str(),
-                    "NewProtocol",
-                    mapping.getTypeStr());
-
-    action.reset(action_container_ptr);
-
     int upnp_err = UpnpSendAction(ctrlptHandle_,
                                   igd->getControlURL().c_str(),
                                   igd->getServiceType().c_str(),
                                   nullptr,
                                   action.get(),
                                   &response_container_ptr);
-    response.reset(response_container_ptr);
+    XMLDocument response(response_container_ptr);
 
     bool success = true;
 

@@ -366,13 +366,12 @@ UPnPContext::_connectivityChanged(const asio::error_code& ec)
         restartUpnp = true;
     } else {
         // Check if the host address changed.
-        for (auto const& [type, protocol] : protocolList_) {
+        for (auto const& [_, protocol] : protocolList_) {
             if (protocol->isReady() and hostAddr != protocol->getHostAddress()) {
                 if (logger_)
                     logger_->warn("Host address changed from {} to {}",
                                   protocol->getHostAddress().toString(),
                                   hostAddr.toString());
-                asio::dispatch(protocolContext(type), [p = protocol] { p->clearIgds(); });
                 restartUpnp = true;
                 break;
             }
@@ -1366,8 +1365,10 @@ UPnPContext::onMappingAdded(const std::shared_ptr<IGD>& igd, const Mapping& mapR
 
     // Check if we have a pending request for this response.
     auto map = getMappingWithKey(mapRes.getMapKey());
-    if (not map) {
-        // We may receive a response for a canceled request. Just ignore it.
+    if (!map
+        || (igd->getProtocol() == NatProtocolType::PUPNP
+            && (map->getIgd() != igd || map->getState() != MappingState::IN_PROGRESS))) {
+        // A stop or restart may have canceled the request before the reply arrived.
         if (logger_)
             logger_->debug("Response for mapping {} [IGD {}] [{}] does not have a local match",
                            mapRes.toString(),
@@ -1435,16 +1436,23 @@ UPnPContext::onMappingRenewed(const std::shared_ptr<IGD>& igd, const Mapping& ma
 void
 UPnPContext::requestRemoveMapping(const Mapping::sharedPtr_t& map)
 {
-    if (not map or not map->isValid()) {
-        // Silently ignore if the mapping is invalid
+    if (!map)
         return;
-    }
+    auto igd = map->getIgd();
+    if (!igd || !igd->isValid())
+        return;
+    // On stop, an in-flight PUPnP add has no internal address in the local
+    // mapping yet. Its queued removal will verify ownership on the router.
+    if (!map->isValid()
+        && !(igd->getProtocol() == NatProtocolType::PUPNP && map->getState() == MappingState::IN_PROGRESS))
+        return;
+
     {
         std::lock_guard lock(syncMutex_);
-        if (mappingSync_ && mappingSync_->igd == map->getIgd())
+        if (mappingSync_ && mappingSync_->igd == igd)
             mappingSync_->removedMappings.emplace(map->getMapKey());
     }
-    auto protocol = protocolList_.at(map->getIgd()->getProtocol());
+    auto protocol = protocolList_.at(igd->getProtocol());
     protocol->requestMappingRemove(*map);
 }
 
