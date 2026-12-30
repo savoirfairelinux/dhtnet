@@ -678,18 +678,16 @@ UPnPContext::deleteUnneededMappings(PortType type, int portCount)
             continue;
         }
 
-        if (map->getState() == MappingState::OPEN and portCount > 0) {
+        auto state = map->getState();
+        if (state == MappingState::OPEN and portCount > 0) {
             // Close portCount mappings in "OPEN" state.
             requestRemoveMapping(map);
             it = mappingList.erase(it);
             portCount--;
-        } else if (map->getState() != MappingState::OPEN) {
-            // If this method is called, it means there are more open
-            // mappings than required. So, all mappings in a state other
-            // than "OPEN" state (typically in in-progress state) will
-            // be deleted as well.
+        } else if (state == MappingState::PENDING or state == MappingState::FAILED) {
             it = mappingList.erase(it);
         } else {
+            // Keep in-flight adds until their reply so a successful mapping can be removed.
             it++;
         }
     }
@@ -1395,6 +1393,9 @@ UPnPContext::onMappingAdded(const std::shared_ptr<IGD>& igd, const Mapping& mapR
     igd->setValid(true);
     if (igd->getProtocol() == NatProtocolType::PUPNP)
         syncLocalMappingListWithIgd();
+
+    if (map->isAvailable())
+        enforceAvailableMappingsLimits();
 }
 
 void

@@ -89,6 +89,11 @@ public:
     void requestMappingAdd(const Mapping& map) override
     {
         added++;
+        if (!deferAdds)
+            completeAdd(map);
+    }
+    void completeAdd(const Mapping& map)
+    {
         observer->onMappingAdded(igd, UPnPContextTestAccess::openMapping(map.getExternalPort(), igd, map.getType()));
     }
     void requestMappingRenew(const Mapping&) override {}
@@ -102,6 +107,7 @@ public:
     std::vector<MappingsListCallback> listRequests;
     std::vector<Mapping::key_t> removed;
     int added {0};
+    bool deferAdds {false};
 };
 
 class UPnPContextTest : public CppUnit::TestFixture
@@ -115,12 +121,14 @@ private:
     void testRequestsNotDelayedByListing();
     void testIncompleteListingKeepsOpenMappings();
     void testRemovedMappingIsNotReimported();
+    void testTrimKeepsTrackOfInFlightAdd();
     void testShutdownDuringListing();
 
     CPPUNIT_TEST_SUITE(UPnPContextTest);
     CPPUNIT_TEST(testRequestsNotDelayedByListing);
     CPPUNIT_TEST(testIncompleteListingKeepsOpenMappings);
     CPPUNIT_TEST(testRemovedMappingIsNotReimported);
+    CPPUNIT_TEST(testTrimKeepsTrackOfInFlightAdd);
     CPPUNIT_TEST(testShutdownDuringListing);
     CPPUNIT_TEST_SUITE_END();
 
@@ -263,6 +271,29 @@ UPnPContextTest::testRemovedMappingIsNotReimported()
     CPPUNIT_ASSERT_EQUAL(1, protocol->added);
     reserve(10001);
     CPPUNIT_ASSERT_EQUAL(2, protocol->added);
+}
+
+void
+UPnPContextTest::testTrimKeepsTrackOfInFlightAdd()
+{
+    discoverIgd();
+    completeListing({}, true);
+    auto open = reserve(10001);
+    run([&] { protocol->deferAdds = true; });
+    auto inFlight = reserve(10002);
+    CPPUNIT_ASSERT(open && inFlight);
+
+    run([&] {
+        context->releaseMapping(*inFlight);
+        context->setAvailableMappingsLimits(PortType::TCP, 0, 0);
+        context->releaseMapping(*open);
+        CPPUNIT_ASSERT_EQUAL(size_t(1), protocol->removed.size());
+        CPPUNIT_ASSERT_EQUAL(open->getMapKey(), protocol->removed.front());
+
+        protocol->completeAdd(*inFlight);
+        CPPUNIT_ASSERT_EQUAL(size_t(2), protocol->removed.size());
+        CPPUNIT_ASSERT_EQUAL(inFlight->getMapKey(), protocol->removed.back());
+    });
 }
 
 void
