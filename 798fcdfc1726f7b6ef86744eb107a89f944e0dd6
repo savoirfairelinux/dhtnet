@@ -34,6 +34,24 @@
       "parentUuid": "dac321e2_26cf606e",
       "revId": "798fcdfc1726f7b6ef86744eb107a89f944e0dd6",
       "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "093d2150_f42c4ea6",
+        "filename": "src/upnp/protocol/natpmp/nat_pmp.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 388,
+      "author": {
+        "id": 6
+      },
+      "writtenOn": "2026-12-30T00:48:57Z",
+      "side": 1,
+      "message": "Done",
+      "parentUuid": "744b02a5_6d60b512",
+      "revId": "798fcdfc1726f7b6ef86744eb107a89f944e0dd6",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
     }
   ]
 }
