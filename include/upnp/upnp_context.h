@@ -26,6 +26,7 @@
 #include <asio/steady_timer.hpp>
 #include <asio/system_timer.hpp>
 
+#include <atomic>
 #include <set>
 #include <map>
 #include <mutex>
@@ -79,6 +80,8 @@ public:
 
 class UPnPContext : public UpnpMappingObserver
 {
+    friend struct UPnPContextTestAccess;
+
 public:
     UPnPContext(const std::shared_ptr<asio::io_context>& ctx,
                 const std::shared_ptr<dht::log::Logger>& logger,
@@ -224,8 +227,22 @@ private:
     // Get information from the current IGD about the mappings it currently has
     // and update the local list accordingly. (Only called if the current IGD
     // uses the UPnP protocol -- NAT-PMP doesn't support doing this.)
+    //
+    // Listing the mappings takes one blocking request per entry in the IGD's table,
+    // so it's done on the protocol's context. The local list is updated on the state
+    // context once the result is available.
+    struct MappingSync;
     void syncLocalMappingListWithIgd();
-    void _syncLocalMappingListWithIgd();
+    // Returns true if a synchronization is in progress when the function returns.
+    bool startMappingSync();
+    // The `complete` parameter must be true only if a mapping that isn't in
+    // `remoteMapList` is known not to exist on the IGD.
+    void onMappingSyncResult(const std::shared_ptr<MappingSync>& sync,
+                             std::map<Mapping::key_t, Mapping>&& remoteMapList,
+                             bool complete);
+    void updateLocalMappingList(const MappingSync& sync,
+                                std::map<Mapping::key_t, Mapping>& remoteMapList,
+                                bool complete);
     std::size_t importMappingsFromIgd(std::map<Mapping::key_t, Mapping>& remoteMapList,
                                       unsigned importBudget[2],
                                       const std::string& hostAddress);
@@ -330,6 +347,12 @@ private:
     asio::steady_timer syncTimer_;
     std::mutex syncMutex_;
     bool syncRequested_ {false};
+    // Synchronization in progress, if any. Protected by syncMutex_, which can be
+    // locked while holding mappingMutex_ but not the other way around.
+    std::shared_ptr<MappingSync> mappingSync_;
+    // True while waiting for the reusable mappings of a new IGD to be imported,
+    // to avoid provisioning spare mappings that would turn out to be unneeded.
+    std::atomic_bool provisioningDeferred_ {false};
 
     // This mutex must lock only the members below. All other
     // members must be accessed only from the UPnP context thread.

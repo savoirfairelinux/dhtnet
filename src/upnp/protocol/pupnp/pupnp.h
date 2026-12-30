@@ -91,8 +91,9 @@ public:
     bool isReady() const override;
 
     // Get from the IGD the list of already allocated mappings if any.
-    std::map<Mapping::key_t, Mapping> getMappingsListByDescr(const std::shared_ptr<IGD>& igd,
-                                                             const std::string& descr) const override;
+    void requestMappingsList(const std::shared_ptr<IGD>& igd,
+                             const std::string& descr,
+                             MappingsListCallback cb) override;
 
     // Get information about all existing port mappings on the given IGD
     std::vector<MappingInfo> getMappingsInfo(const std::shared_ptr<IGD>& igd) const override;
@@ -211,6 +212,12 @@ private:
     IpAddr actionGetExternalIP(const UPnPIGD& igd);
     bool actionAddPortMapping(const Mapping& mapping);
     bool actionDeletePortMapping(const Mapping& mapping);
+
+    struct MappingsListRequest;
+    // Request one entry of the IGD's mapping table, then reschedule itself for the next one.
+    // The table can hold thousands of entries (it includes those of other hosts), so other
+    // operations must be able to run on the queue between two entries.
+    void fetchNextMappingEntry(const std::shared_ptr<MappingsListRequest>& request);
 
     // Event type to string
     static const char* eventTypeToString(Upnp_EventType eventType);

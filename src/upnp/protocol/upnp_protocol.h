@@ -59,11 +59,20 @@ public:
     // Return true if it has at least one valid IGD.
     virtual bool isReady() const = 0;
 
-    // Get the list of already allocated mappings if any.
-    virtual std::map<Mapping::key_t, Mapping> getMappingsListByDescr(const std::shared_ptr<IGD>&,
-                                                                     const std::string&) const
+    struct MappingsList
     {
-        return {};
+        std::map<Mapping::key_t, Mapping> mappings;
+        // True only if the IGD reported the end of its list. If false, a mapping
+        // missing from the list may still exist on the IGD.
+        bool complete {false};
+    };
+    using MappingsListCallback = std::function<void(MappingsList)>;
+
+    // Asynchronously get the mappings already allocated to this host whose description
+    // contains the given string. The callback is invoked on the protocol's context.
+    virtual void requestMappingsList(const std::shared_ptr<IGD>&, const std::string&, MappingsListCallback cb)
+    {
+        cb({});
     }
 
     // Get information about all existing port mappings on the given IGD

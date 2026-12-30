@@ -47,7 +47,11 @@ constexpr static const char* ACTION_GET_EXTERNAL_IP_ADDRESS {"GetExternalIPAddre
 
 // Error codes returned by router when attempting to remove ports.
 constexpr static int ARRAY_IDX_INVALID = 713;
+constexpr static int NO_SUCH_ENTRY_IN_ARRAY = 714;
 constexpr static int CONFLICT_IN_MAPPING = 718;
+
+// NewPortMappingIndex is a 16-bit unsigned integer.
+constexpr static unsigned int MAX_MAPPING_ENTRIES {65536};
 
 // Max number of IGD search attempts before failure.
 constexpr static unsigned int PUPNP_MAX_RESTART_SEARCH_RETRIES {3};
@@ -1439,119 +1443,122 @@ PUPnP::actionGetExternalIP(const UPnPIGD& igd)
     return {getFirstDocItem(response.get(), "NewExternalIPAddress")};
 }
 
-std::map<Mapping::key_t, Mapping>
-PUPnP::getMappingsListByDescr(const std::shared_ptr<IGD>& igd, const std::string& description) const
+struct PUPnP::MappingsListRequest
 {
-    auto upnpIgd = std::dynamic_pointer_cast<UPnPIGD>(igd);
-    assert(upnpIgd);
+    std::shared_ptr<UPnPIGD> igd;
+    std::string description;
+    MappingsListCallback cb;
+    unsigned index {0};
+    MappingsList result {};
+};
 
-    std::map<Mapping::key_t, Mapping> mapList;
+void
+PUPnP::requestMappingsList(const std::shared_ptr<IGD>& igd, const std::string& description, MappingsListCallback cb)
+{
+    auto request = std::make_shared<MappingsListRequest>();
+    request->igd = std::dynamic_pointer_cast<UPnPIGD>(igd);
+    assert(request->igd);
+    request->description = description;
+    request->cb = std::move(cb);
 
-    if (not clientRegistered_ or not upnpIgd->isValid() or not upnpIgd->getLocalIp())
-        return mapList;
+    asio::post(*ioContext, [w = weak(), request] {
+        if (auto sthis = w.lock())
+            sthis->fetchNextMappingEntry(request);
+    });
+}
 
-    // Set action name.
-    static constexpr const char* action_name {"GetGenericPortMappingEntry"};
+void
+PUPnP::fetchNextMappingEntry(const std::shared_ptr<MappingsListRequest>& request)
+{
+    const auto& igd = request->igd;
+    auto finish = [&](bool complete) {
+        request->result.complete = complete;
+        if (logger_)
+            logger_->debug("PUPnP: Found {:d} allocated mappings on IGD {:s} ({:d} entries read, {:s})",
+                           request->result.mappings.size(),
+                           igd->toString(),
+                           request->index,
+                           complete ? "complete" : "incomplete");
+        request->cb(std::move(request->result));
+    };
 
-    for (int entry_idx = 0;; entry_idx++) {
-        XMLDocument action(nullptr); // Action pointer.
-        IXML_Document* action_container_ptr = nullptr;
+    // The IGD may have been cleared or invalidated since the previous entry.
+    if (not clientRegistered_ or not igd->isValid() or not igd->getLocalIp())
+        return finish(false);
 
-        XMLDocument response(nullptr); // Response pointer.
-        IXML_Document* response_container_ptr = nullptr;
-
-        UpnpAddToAction(&action_container_ptr,
-                        action_name,
-                        upnpIgd->getServiceType().c_str(),
-                        "NewPortMappingIndex",
-                        std::to_string(entry_idx).c_str());
-        action.reset(action_container_ptr);
-
-        if (not action) {
-            // JAMI_WARN("PUPnP: Failed to add NewPortMappingIndex action");
-            break;
-        }
-
-        auto timeIgdRequestSent = sys_clock::now();
-        int upnp_err = UpnpSendAction(ctrlptHandle_,
-                                      upnpIgd->getControlURL().c_str(),
-                                      upnpIgd->getServiceType().c_str(),
-                                      nullptr,
-                                      action.get(),
-                                      &response_container_ptr);
-        response.reset(response_container_ptr);
-
-        if (not response) {
-            // No existing mapping. Abort silently.
-            break;
-        }
-
-        if (upnp_err != UPNP_E_SUCCESS) {
-            // JAMI_ERR("PUPnP: GetGenericPortMappingEntry returned with error: %i", upnp_err);
-            break;
-        }
-
-        // Check error code.
-        auto errorCode = getFirstDocItem(response.get(), "errorCode");
-        if (not errorCode.empty()) {
-            auto error = to_int<int>(errorCode);
-            if (error == ARRAY_IDX_INVALID or error == CONFLICT_IN_MAPPING) {
-                // No more port mapping entries in the response.
-                // JAMI_DBG("PUPnP: No more mappings (found a total of %i mappings", entry_idx);
-                break;
-            } else {
-                auto errorDescription = getFirstDocItem(response.get(), "errorDescription");
-                if (logger_)
-                    logger_->error("PUPnP: GetGenericPortMappingEntry returned with error: {:s}: {:s}",
-                                   errorCode,
-                                   errorDescription);
-                break;
-            }
-        }
-
-        // Parse the response.
-        auto desc_actual = getFirstDocItem(response.get(), "NewPortMappingDescription");
-        auto client_ip = getFirstDocItem(response.get(), "NewInternalClient");
-
-        if (client_ip != getHostAddress().toString()) {
-            // Silently ignore un-matching addresses.
-            continue;
-        }
-
-        if (desc_actual.find(description) == std::string::npos)
-            continue;
-
-        auto port_internal = getFirstDocItem(response.get(), "NewInternalPort");
-        auto port_external = getFirstDocItem(response.get(), "NewExternalPort");
-        std::string transport(getFirstDocItem(response.get(), "NewProtocol"));
-
-        if (port_internal.empty() || port_external.empty() || transport.empty()) {
-            // Invalid entry, ignore
-            continue;
-        }
-
-        std::transform(transport.begin(), transport.end(), transport.begin(), ::toupper);
-        PortType type = transport.find("TCP") != std::string::npos ? PortType::TCP : PortType::UDP;
-        auto ePort = to_int<uint16_t>(port_external);
-        auto iPort = to_int<uint16_t>(port_internal);
-
-        auto leaseDurationStr = getFirstDocItem(response.get(), "NewLeaseDuration");
-        auto leaseDuration = to_int<uint32_t>(leaseDurationStr);
-        auto expiryTime = (leaseDuration == 0) ? sys_clock::time_point::max()
-                                               : timeIgdRequestSent + std::chrono::seconds(leaseDuration);
-
-        Mapping map(type, ePort, iPort);
-        map.setIgd(igd);
-        map.setExpiryTime(expiryTime);
-        map.setLabel(description);
-
-        mapList.emplace(map.getMapKey(), std::move(map));
+    if (request->index >= MAX_MAPPING_ENTRIES) {
+        if (logger_)
+            logger_->warn("PUPnP: IGD {} did not report the end of its mapping list", igd->toString());
+        return finish(false);
     }
 
-    if (logger_)
-        logger_->debug("PUPnP: Found {:d} allocated mappings on IGD {:s}", mapList.size(), upnpIgd->toString());
+    IXML_Document* action_container_ptr = nullptr;
+    UpnpAddToAction(&action_container_ptr,
+                    ACTION_GET_GENERIC_PORT_MAPPING_ENTRY,
+                    igd->getServiceType().c_str(),
+                    "NewPortMappingIndex",
+                    std::to_string(request->index).c_str());
+    XMLDocument action(action_container_ptr);
+    if (not action)
+        return finish(false);
 
-    return mapList;
+    auto timeIgdRequestSent = sys_clock::now();
+    IXML_Document* response_container_ptr = nullptr;
+    int upnp_err = UpnpSendAction(ctrlptHandle_,
+                                  igd->getControlURL().c_str(),
+                                  igd->getServiceType().c_str(),
+                                  nullptr,
+                                  action.get(),
+                                  &response_container_ptr);
+    XMLDocument response(response_container_ptr);
+
+    // Positive values are error codes sent by the IGD, negative values are local or network errors.
+    int errorCode = upnp_err;
+    if (upnp_err == UPNP_E_SUCCESS) {
+        if (not response)
+            return finish(false);
+        auto errorCodeStr = getFirstDocItem(response.get(), "errorCode");
+        if (not errorCodeStr.empty())
+            errorCode = to_int<int>(errorCodeStr, UPNP_E_BAD_RESPONSE);
+    }
+    if (errorCode != UPNP_E_SUCCESS) {
+        bool endOfList = errorCode == ARRAY_IDX_INVALID or errorCode == NO_SUCH_ENTRY_IN_ARRAY
+                         or errorCode == CONFLICT_IN_MAPPING;
+        if (not endOfList and logger_)
+            logger_->warn("PUPnP: {} failed at index {:d} with error {:d}",
+                          ACTION_GET_GENERIC_PORT_MAPPING_ENTRY,
+                          request->index,
+                          errorCode);
+        return finish(endOfList);
+    }
+
+    auto client_ip = getFirstDocItem(response.get(), "NewInternalClient");
+    auto desc_actual = getFirstDocItem(response.get(), "NewPortMappingDescription");
+    if (client_ip == getHostAddress().toString() and desc_actual.find(request->description) != std::string::npos) {
+        auto iPort = to_int<uint16_t>(getFirstDocItem(response.get(), "NewInternalPort"), 0);
+        auto ePort = to_int<uint16_t>(getFirstDocItem(response.get(), "NewExternalPort"), 0);
+        std::string transport(getFirstDocItem(response.get(), "NewProtocol"));
+
+        // Ignore invalid entries.
+        if (iPort != 0 and ePort != 0 and not transport.empty()) {
+            std::transform(transport.begin(), transport.end(), transport.begin(), ::toupper);
+            PortType type = transport.find("TCP") != std::string::npos ? PortType::TCP : PortType::UDP;
+            auto leaseDuration = to_int<uint32_t>(getFirstDocItem(response.get(), "NewLeaseDuration"), 0);
+
+            Mapping map(type, ePort, iPort);
+            map.setIgd(igd);
+            map.setExpiryTime(leaseDuration == 0 ? sys_clock::time_point::max()
+                                                 : timeIgdRequestSent + std::chrono::seconds(leaseDuration));
+            map.setLabel(request->description);
+            request->result.mappings.emplace(map.getMapKey(), map);
+        }
+    }
+
+    request->index++;
+    asio::post(*ioContext, [w = weak(), request] {
+        if (auto sthis = w.lock())
+            sthis->fetchNextMappingEntry(request);
+    });
 }
 
 std::vector<MappingInfo>
@@ -1639,10 +1646,9 @@ PUPnP::deleteMappingsByDescription(const std::shared_ptr<IGD>& igd, const std::s
                        igd->toString(),
                        description);
 
-    asio::post(*ioContext, [w = weak(), igd, description] {
+    requestMappingsList(igd, description, [w = weak()](MappingsList list) {
         if (auto sthis = w.lock()) {
-            auto mapList = sthis->getMappingsListByDescr(igd, description);
-            for (auto const& [_, map] : mapList) {
+            for (auto const& [_, map] : list.mappings) {
                 sthis->requestMappingRemove(map);
             }
         }

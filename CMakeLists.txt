@@ -456,6 +456,13 @@ if (BUILD_TESTING AND NOT MSVC)
     target_link_libraries(tests_ipUtils PRIVATE dhtnet fmt::fmt PkgConfig::Cppunit)
     add_test(NAME tests_ipUtils COMMAND tests_ipUtils)
 
+    if (DHTNET_PUPNP)
+        add_executable(tests_upnpContext tests/upnpContext.cpp)
+        target_include_directories(tests_upnpContext PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_link_libraries(tests_upnpContext PRIVATE dhtnet fmt::fmt PkgConfig::Cppunit)
+        add_test(NAME tests_upnpContext COMMAND tests_upnpContext)
+    endif()
+
     #add_executable(tests_stringutils tests/testString_utils.cpp)
     #target_link_libraries(tests_stringutils PRIVATE dhtnet fmt::fmt PkgConfig::Cppunit)
     #add_test(NAME tests_stringutils COMMAND tests_stringutils)

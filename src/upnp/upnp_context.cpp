@@ -46,6 +46,15 @@ constexpr static uint16_t UPNP_TCP_PORT_MAX {UPNP_TCP_PORT_MIN + 5000};
 constexpr static uint16_t UPNP_UDP_PORT_MIN {20000};
 constexpr static uint16_t UPNP_UDP_PORT_MAX {UPNP_UDP_PORT_MIN + 5000};
 
+struct UPnPContext::MappingSync
+{
+    std::shared_ptr<IGD> igd;
+    // Mappings that were open when the synchronization started, with their expiry time.
+    std::map<Mapping::key_t, std::pair<Mapping::sharedPtr_t, sys_clock::time_point>> openMappings;
+    // Mappings whose removal was requested since then.
+    std::set<Mapping::key_t> removedMappings;
+};
+
 UPnPContext::UPnPContext(const std::shared_ptr<asio::io_context>& ioContext,
                          const std::shared_ptr<dht::log::Logger>& logger,
                          std::unique_ptr<std::mt19937_64>&& rng)
@@ -262,7 +271,12 @@ UPnPContext::stopUpnp(bool shuttingDown)
     mappingRenewalTimer_.cancel();
     renewalSchedulingTimer_.cancel();
     syncTimer_.cancel();
-    syncRequested_ = false;
+    {
+        std::lock_guard lock(syncMutex_);
+        syncRequested_ = false;
+        mappingSync_.reset();
+    }
+    provisioningDeferred_ = false;
 
     // Clear all current mappings
 
@@ -352,13 +366,13 @@ UPnPContext::_connectivityChanged(const asio::error_code& ec)
         restartUpnp = true;
     } else {
         // Check if the host address changed.
-        for (auto const& [_, protocol] : protocolList_) {
+        for (auto const& [type, protocol] : protocolList_) {
             if (protocol->isReady() and hostAddr != protocol->getHostAddress()) {
                 if (logger_)
                     logger_->warn("Host address changed from {} to {}",
                                   protocol->getHostAddress().toString(),
                                   hostAddr.toString());
-                protocol->clearIgds();
+                asio::dispatch(protocolContext(type), [p = protocol] { p->clearIgds(); });
                 restartUpnp = true;
                 break;
             }
@@ -739,6 +753,9 @@ UPnPContext::enforceAvailableMappingsLimits()
     // If there is no valid IGD, do nothing.
     if (!isReady())
         return;
+    // This function will be called again once the synchronization is done.
+    if (provisioningDeferred_)
+        return;
 
     for (auto type : {PortType::TCP, PortType::UDP}) {
         int pendingCount = 0;
@@ -911,7 +928,7 @@ UPnPContext::syncLocalMappingListWithIgd()
     syncTimer_.expires_after(std::chrono::minutes(5));
     syncTimer_.async_wait([this](asio::error_code const& ec) {
         if (ec != asio::error::operation_aborted)
-            _syncLocalMappingListWithIgd();
+            startMappingSync();
     });
 }
 
@@ -981,24 +998,92 @@ UPnPContext::importMappingsFromIgd(std::map<Mapping::key_t, Mapping>& remoteMapL
     return importedMappings;
 }
 
-void
-UPnPContext::_syncLocalMappingListWithIgd()
+bool
+UPnPContext::startMappingSync()
 {
     {
         std::lock_guard lock(syncMutex_);
         syncRequested_ = false;
     }
-    const auto& igd = getCurrentIgd();
+    auto igd = getCurrentIgd();
     if (!started_ || !igd || igd->getProtocol() != NatProtocolType::PUPNP) {
-        return;
+        return false;
     }
     auto pupnp = protocolList_.at(NatProtocolType::PUPNP);
     if (!pupnp->isReady())
-        return;
+        return false;
+
+    auto sync = std::make_shared<MappingSync>();
+    sync->igd = igd;
+    {
+        std::lock_guard lock(mappingMutex_);
+        for (auto type : {PortType::TCP, PortType::UDP}) {
+            for (const auto& [key, map] : getMappingList(type)) {
+                if (map->getState() == MappingState::OPEN)
+                    sync->openMappings.emplace(key, std::make_pair(map, map->getExpiryTime()));
+            }
+        }
+    }
+    {
+        std::lock_guard lock(syncMutex_);
+        if (mappingSync_ && mappingSync_->igd == igd)
+            return true;
+        mappingSync_ = sync;
+    }
 
     if (logger_)
         logger_->debug("Synchronizing local mapping list with IGD [{}]", igd->toString());
-    auto remoteMapList = pupnp->getMappingsListByDescr(igd, mappingLabel_);
+
+    // `this` must only be used if the synchronization is still alive, i.e. if it wasn't
+    // canceled by stopUpnp, because stateCtx can outlive this instance.
+    pupnp->requestMappingsList(igd,
+                               mappingLabel_,
+                               [this, ctx = stateCtx, w = std::weak_ptr<MappingSync>(sync)](
+                                   UPnPProtocol::MappingsList list) {
+                                   asio::post(*ctx, [this, w, list = std::move(list)]() mutable {
+                                       if (auto sync = w.lock())
+                                           onMappingSyncResult(sync, std::move(list.mappings), list.complete);
+                                   });
+                               });
+    return true;
+}
+
+void
+UPnPContext::onMappingSyncResult(const std::shared_ptr<MappingSync>& sync,
+                                 std::map<Mapping::key_t, Mapping>&& remoteMapList,
+                                 bool complete)
+{
+    {
+        std::lock_guard lock(syncMutex_);
+        if (mappingSync_ != sync)
+            return;
+        mappingSync_.reset();
+    }
+    auto wasDeferred = provisioningDeferred_.exchange(false);
+
+    if (started_ && sync->igd->isValid() && sync->igd == getCurrentIgd()) {
+        for (auto key : sync->removedMappings)
+            remoteMapList.erase(key);
+        // Removing an entry shifts the index of those that follow, so one of them may have been skipped.
+        if (!sync->removedMappings.empty())
+            complete = false;
+
+        updateLocalMappingList(*sync, remoteMapList, complete);
+    }
+
+    if (wasDeferred && isReady()) {
+        processPendingRequests();
+        enforceAvailableMappingsLimits();
+    }
+}
+
+void
+UPnPContext::updateLocalMappingList(const MappingSync& sync,
+                                    std::map<Mapping::key_t, Mapping>& remoteMapList,
+                                    bool complete)
+{
+    const auto& igd = sync.igd;
+    auto pupnp = protocolList_.at(NatProtocolType::PUPNP);
     auto hostAddress = pupnp->getHostAddress().toString();
     bool requestsInProgress = false;
     // Use a temporary list to avoid processing mappings while holding the lock.
@@ -1024,7 +1109,17 @@ UPnPContext::_syncLocalMappingListWithIgd()
                 break;
             case MappingState::OPEN: {
                 auto it = remoteMapList.find(map->getMapKey());
+                // The mapping may have been opened or renewed after the IGD's list was read,
+                // in which case that list says nothing about its current state.
+                auto known = sync.openMappings.find(map->getMapKey());
+                bool unchanged = known != sync.openMappings.end() && known->second.first == map
+                                 && known->second.second == map->getExpiryTime();
                 if (it == remoteMapList.end()) {
+                    if (!complete || !unchanged) {
+                        if (map->isAvailable())
+                            availableMappings[typeIndex]++;
+                        break;
+                    }
                     if (logger_)
                         logger_->warn("Mapping {} (IGD {}) marked as \"OPEN\" but not found in the "
                                       "remote list. Setting state to \"FAILED\".",
@@ -1041,8 +1136,9 @@ UPnPContext::_syncLocalMappingListWithIgd()
                     // means that newExpiryTime can exceed the real expiry time by up to an hour in the worst case.
                     // In order to avoid accidentally scheduling a mapping's renewal too late, we only allow ourselves to
                     // push back its renewal time if newExpiryTime is bigger than oldExpiryTime by a sufficient margin.
-                    if (newExpiryTime < oldExpiryTime
-                        || newExpiryTime > oldExpiryTime + std::chrono::seconds(2 * 3600)) {
+                    if (unchanged
+                        && (newExpiryTime < oldExpiryTime
+                            || newExpiryTime > oldExpiryTime + std::chrono::seconds(2 * 3600))) {
                         auto newRenewalTime = map->getRenewalTime() + (newExpiryTime - oldExpiryTime) / 2;
                         map->setRenewalTime(newRenewalTime);
                         map->setExpiryTime(newExpiryTime);
@@ -1250,9 +1346,12 @@ UPnPContext::onIgdUpdated(const std::shared_ptr<IGD>& igd, UpnpIgdEvent event)
         }
     }
     if (isReady()) {
-        // Sync before the next steps to ensure the available mappings are up-to-date
+        // Import the mappings we can reuse before provisioning new ones. Mappings that
+        // were explicitly requested don't depend on the result, so they aren't delayed.
         if (igd->getProtocol() == NatProtocolType::PUPNP) {
-            _syncLocalMappingListWithIgd();
+            provisioningDeferred_ = startMappingSync();
+        } else if (getCurrentIgd()->getProtocol() != NatProtocolType::PUPNP) {
+            provisioningDeferred_ = false;
         }
         processPendingRequests();
         enforceAvailableMappingsLimits();
@@ -1338,6 +1437,11 @@ UPnPContext::requestRemoveMapping(const Mapping::sharedPtr_t& map)
     if (not map or not map->isValid()) {
         // Silently ignore if the mapping is invalid
         return;
+    }
+    {
+        std::lock_guard lock(syncMutex_);
+        if (mappingSync_ && mappingSync_->igd == map->getIgd())
+            mappingSync_->removedMappings.emplace(map->getMapKey());
     }
     auto protocol = protocolList_.at(map->getIgd()->getProtocol());
     protocol->requestMappingRemove(*map);

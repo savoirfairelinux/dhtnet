@@ -64,6 +64,7 @@ class Mapping
     friend class UPnPContext;
     friend class NatPmp;
     friend class PUPnP;
+    friend struct UPnPContextTestAccess;
 
 public:
     using key_t = uint64_t;
