@@ -1,0 +1,38 @@
+{
+  "comments": [
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "7da67671_a0756855",
+        "filename": "src/upnp/upnp_context.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 690,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-30T21:23:38Z",
+      "side": 1,
+      "message": "[warning] Line 690: 🟡 Retaining a released in-flight mapping makes an immediate reservation of the same port fail: `reserveMapping` rejects it as invalid before the add supplies an internal address, then `registerMapping` finds its key already present. Allow the retained request to be reserved atomically while it is in flight, and test release/trim/re-reserve before the reply.",
+      "revId": "009776216846a14e0ed6ad87d46535c99313d32e",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    },
+    {
+      "unresolved": true,
+      "key": {
+        "uuid": "9ea63712_f6d7d229",
+        "filename": "src/upnp/upnp_context.cpp",
+        "patchSetId": 1
+      },
+      "lineNbr": 1398,
+      "author": {
+        "id": 1196
+      },
+      "writtenOn": "2026-12-30T21:23:38Z",
+      "side": 1,
+      "message": "[error] Line 1398: 🔴 This can erase an available `PENDING` mapping while another thread is registering it: `registerMapping` inserts it before calling `requestMapping`, so trimming can remove it and the subsequent successful add is ignored, orphaning the router mapping. Serialize registration with trimming or retain pending entries until they can no longer be submitted.",
+      "revId": "009776216846a14e0ed6ad87d46535c99313d32e",
+      "serverId": "1e26b4c1-6b8c-47ff-9df7-501b633d3b5a"
+    }
+  ]
+}
