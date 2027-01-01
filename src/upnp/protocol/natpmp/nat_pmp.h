@@ -91,7 +91,14 @@ private:
 
     std::weak_ptr<NatPmp> weak() { return std::static_pointer_cast<NatPmp>(shared_from_this()); }
 
-    void terminate(std::condition_variable& cv);
+    struct ShutdownState
+    {
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool done {false};
+    };
+
+    void terminate(const std::shared_ptr<ShutdownState>& state);
 
     void initNatPmp();
     void closeNatPmpHandle();

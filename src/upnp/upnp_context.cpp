@@ -358,7 +358,7 @@ UPnPContext::_connectivityChanged(const asio::error_code& ec)
                     logger_->warn("Host address changed from {} to {}",
                                   protocol->getHostAddress().toString(),
                                   hostAddr.toString());
-                protocol->clearIgds();
+                asio::dispatch(protocolContext(protocol->getProtocol()), [p = protocol] { p->clearIgds(); });
                 restartUpnp = true;
                 break;
             }

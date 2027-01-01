@@ -38,11 +38,11 @@ namespace upnp {
 
 NatPmp::NatPmp(const std::shared_ptr<asio::io_context>& ctx, const std::shared_ptr<dht::log::Logger>& logger)
     : UPnPProtocol(logger)
+    , igd_(std::make_shared<PMPIGD>())
     , ioContext(ctx)
     , searchForIgdTimer_(*ctx)
 {
     // JAMI_DBG("NAT-PMP: Instance [%p] created", this);
-    asio::dispatch(*ioContext, [this] { igd_ = std::make_shared<PMPIGD>(); });
 }
 
 NatPmp::~NatPmp()
@@ -150,29 +150,45 @@ NatPmp::closeNatPmpHandle()
 }
 
 void
-NatPmp::terminate(std::condition_variable& cv)
+NatPmp::terminate(const std::shared_ptr<ShutdownState>& state)
 {
     if (logger_)
         logger_->debug("NAT-PMP: Terminate instance {}", fmt::ptr(this));
 
-    std::lock_guard lock(natpmpMutex_);
-    searchForIgdTimer_.cancel();
-    initialized_ = false;
-    observer_ = nullptr;
-    closeNatPmpHandle();
-    shutdownComplete_ = true;
-    cv.notify_one();
+    {
+        std::lock_guard lock(natpmpMutex_);
+        searchForIgdTimer_.cancel();
+        initialized_ = false;
+        observer_ = nullptr;
+        closeNatPmpHandle();
+        shutdownComplete_ = true;
+    }
+    {
+        std::lock_guard lock(state->mutex);
+        state->done = true;
+    }
+    state->cv.notify_one();
 }
 
 void
 NatPmp::terminate()
 {
-    std::condition_variable cv {};
+    auto state = std::make_shared<ShutdownState>();
 
-    asio::dispatch(*ioContext, [&] { terminate(cv); });
+    asio::dispatch(*ioContext, [w = weak(), state] {
+        if (auto sthis = w.lock()) {
+            sthis->terminate(state);
+        } else {
+            {
+                std::lock_guard lock(state->mutex);
+                state->done = true;
+            }
+            state->cv.notify_one();
+        }
+    });
 
-    std::unique_lock lk(natpmpMutex_);
-    if (cv.wait_for(lk, std::chrono::seconds(10), [this] { return shutdownComplete_; })) {
+    std::unique_lock lk(state->mutex);
+    if (state->cv.wait_for(lk, std::chrono::seconds(10), [&state] { return state->done; })) {
         if (logger_)
             logger_->debug("NAT-PMP: Shutdown completed");
     } else {
@@ -244,7 +260,7 @@ NatPmp::getIgdList() const
 {
     std::lock_guard lock(natpmpMutex_);
     std::list<std::shared_ptr<IGD>> igdList;
-    if (igd_->isValid())
+    if (igd_ && igd_->isValid())
         igdList.emplace_back(igd_);
     return igdList;
 }
@@ -573,28 +589,32 @@ NatPmp::removePortMapping(Mapping& mapping)
 void
 NatPmp::getIgdPublicAddress()
 {
+    const auto igd = igd_;
+    if (!igd)
+        return;
+
     // Set the public address for this IGD if it does not
     // have one already.
-    if (igd_->getPublicIp()) {
+    if (igd->getPublicIp()) {
         if (logger_)
             logger_->warn("NAT-PMP: IGD {} already have a public address ({})",
-                          igd_->toString(),
-                          igd_->getPublicIp().toString());
+                          igd->toString(),
+                          igd->getPublicIp().toString());
         return;
     }
-    assert(igd_->getProtocol() == NatProtocolType::NAT_PMP);
+    assert(igd->getProtocol() == NatProtocolType::NAT_PMP);
 
     int err = sendpublicaddressrequest(&natpmpHdl_);
 
     if (err < 0) {
         if (logger_)
             logger_->error("NAT-PMP: Send public address request on IGD {} failed with error: {}",
-                           igd_->toString(),
+                           igd->toString(),
                            getNatPmpErrorStr(err));
 
         if (isErrorFatal(err)) {
             // Fatal error, increment the counter.
-            incrementErrorsCounter(igd_);
+            incrementErrorsCounter(igd);
         }
         return;
     }
@@ -604,7 +624,7 @@ NatPmp::getIgdPublicAddress()
 
     if (err < 0) {
         if (logger_)
-            logger_->warn("NAT-PMP: Read response on IGD {} failed - {}", igd_->toString(), getNatPmpErrorStr(err));
+            logger_->warn("NAT-PMP: Read response on IGD {} failed - {}", igd->toString(), getNatPmpErrorStr(err));
         return;
     }
 
@@ -612,7 +632,7 @@ NatPmp::getIgdPublicAddress()
         if (logger_)
             logger_->error("NAT-PMP: Unexpected response type ({:d}) for public address request from IGD {}.",
                            response.type,
-                           igd_->toString());
+                           igd->toString());
         return;
     }
 
@@ -621,16 +641,16 @@ NatPmp::getIgdPublicAddress()
     if (not publicAddr) {
         if (logger_)
             logger_->error("NAT-PMP: IGD {} returned an invalid public address {}",
-                           igd_->toString(),
+                           igd->toString(),
                            publicAddr.toString());
     }
 
     // Update.
-    igd_->setPublicIp(publicAddr);
-    igd_->setValid(true);
+    igd->setPublicIp(publicAddr);
+    igd->setValid(true);
 
     if (logger_)
-        logger_->debug("NAT-PMP: Setting IGD {} public address to {}", igd_->toString(), igd_->getPublicIp().toString());
+        logger_->debug("NAT-PMP: Setting IGD {} public address to {}", igd->toString(), igd->getPublicIp().toString());
 }
 
 void
